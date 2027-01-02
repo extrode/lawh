@@ -1,0 +1,287 @@
+// The command palette: a modal at the top of the window with a field and the window's commands (`ui.commands`) under it,
+// ranked by what is typed. It is made of the kit's own overlay, text field and list: the field leads the list
+// (`Ui.setLead`), so the keys, the wrapping and the highlight are the list's.
+import kit.locale
+import kit.platform
+import kit.ui.access
+import kit.ui.node
+
+/// One command as the palette shows it: its id, its title in the window's language, its group ("" for none) and its
+/// shortcut as the system writes it (`Chord.display`, "" for none).
+public struct PaletteItem {
+    public string id
+    public string title
+    public string group = ""
+    public string shortcut = ""
+}
+
+/// How well a title matches a query, the smaller the better: `tier` 0 when the title starts with the query, 1 when a
+/// word in it does, 2 when it has the query anywhere, 3 when it has the query's letters in order; then `cost`, inside a
+/// tier: 0 for the whole title and 1 for a start of it, where the match stands, or how far its letters spread.
+public struct PaletteRank {
+    public i64 tier
+    public i64 cost
+
+    /// The rank of `title` for `query`, or null when it does not match. Case and the spaces around the query do not
+    /// count. An empty query matches every title alike.
+    public static PaletteRank? of(string title, for string query) uses alloc {
+        let t = uiPaletteLetters(title)
+        let q = uiPaletteLetters(query.trimmed())
+        return PaletteRank { tier: 0, cost: 0 } if q.length == 0
+        var inside = -1
+        for i in 0..t.length {
+            continue unless uiPaletteHas(t.span, at: i, for: q.span)
+            return PaletteRank { tier: 0, cost: t.length == q.length ? 0 : 1 } if i == 0
+            return PaletteRank { tier: 1, cost: i } if uiPaletteBreaks(t[i - 1])
+            inside = i if inside < 0
+        }
+        return PaletteRank { tier: 2, cost: inside } if inside >= 0
+        let spread = uiPaletteSpread(t.span, for: q.span)
+        return null if spread < 0
+        return PaletteRank { tier: 3, cost: spread }
+    }
+
+    /// The indices of the `items` whose title matches `query`, the best first: by tier, then the ids in `recent` (the
+    /// latest first) before the others, then by cost, then in the order given.
+    public static List<i64> order(ReadOnlySpan<PaletteItem> items, for string query, by ReadOnlySpan<string> recent) uses alloc {
+        // An insertion sort: stable, and a window has at most a few hundred commands.
+        var keys = List<UiPaletteKey>()
+        for i in 0..items.length {
+            let rank = PaletteRank.of(items[i].title, for: query) ?? continue
+            var place = recent.length
+            for r in 0..recent.length {
+                if recent[r] == items[i].id {
+                    place = r
+                    break
+                }
+            }
+            let key = UiPaletteKey { tier: rank.tier, place: place, cost: rank.cost, item: i }
+            keys.append(key)
+            var j = keys.length - 1
+            while j > 0 && uiPaletteBefore(key, to: keys[j - 1]) {
+                keys[j] = keys[j - 1]
+                j -= 1
+            }
+            keys[j] = key
+        }
+        var found = List<i64>()
+        for k in keys {
+            found.append(k.item)
+        }
+        return found
+    }
+}
+
+/// A match's sort key (`PaletteRank.order`): `place` is its place among the recent ids, their count when it is none.
+struct UiPaletteKey {
+    i64 tier
+    i64 place
+    i64 cost
+    i64 item
+}
+
+/// Whether key `a` sorts strictly before `b`.
+bool uiPaletteBefore(UiPaletteKey a, to UiPaletteKey b) {
+    return a.tier < b.tier if a.tier != b.tier
+    return a.place < b.place if a.place != b.place
+    return a.cost < b.cost
+}
+
+/// The letters of `text` as the ranking compares them: lower case, without the marks that only set direction (a
+/// formatted title has them around its arguments).
+List<i64> uiPaletteLetters(string text) uses alloc {
+    var all = List<i64>()
+    for r in text.lowercased().runes {
+        let c = i64(r)
+        continue if c == 0x200E || c == 0x200F || (c >= 0x2066 && c <= 0x2069)
+        all.append(c)
+    }
+    return all
+}
+
+/// Whether `query` stands in `title` at letter `at`.
+bool uiPaletteHas(ReadOnlySpan<i64> title, at i64 at, for ReadOnlySpan<i64> query) {
+    return false if at + query.length > title.length
+    for i in 0..query.length {
+        return false if title[at + i] != query[i]
+    }
+    return true
+}
+
+/// Whether a word starts after letter `c`: ASCII, and neither a letter nor a digit. Titles are lower case here.
+bool uiPaletteBreaks(i64 c) => c < 0x80 && !(c >= 0x61 && c <= 0x7A) && !(c >= 0x30 && c <= 0x39)
+
+/// How many letters of `title` the closest run with all of `query` in order takes; -1 when there is none.
+i64 uiPaletteSpread(ReadOnlySpan<i64> title, for ReadOnlySpan<i64> query) {
+    var best = -1
+    for s in 0..title.length {
+        continue if title[s] != query[0]
+        var q = 0
+        var i = s
+        while i < title.length && q < query.length {
+            q += 1 if title[i] == query[q]
+            i += 1
+        }
+        // A later start has fewer letters after it, so it has no match either.
+        return best if q < query.length
+        best = i - s if best < 0 || i - s < best
+    }
+    return best
+}
+
+/// The window's command palette. The app keeps one, opens it from a command of its own, gives it to `uiFrame` as the
+/// rows of its list (an app with lists of its own passes `count` and `bind` on when the list is `list`), and offers it
+/// each event before its own handling:
+///     if palette.handle(e, by: ref ui, to: ref p) { continue }
+/// Up and Down move the highlighted row and wrap, Return or a click closes the palette and runs the row's command, which
+/// reaches the app as any other (`command`), and Esc or a press outside closes it. Disabled commands are left out.
+public struct CommandPalette : IRows {
+    /// The ids of the commands last run, the latest first, at most 10, which come first among equal matches. It outlives
+    /// closing; an app may keep it between runs.
+    public List<string> recent = List<string>()
+    /// The dialog, its field, its list and the words shown when nothing matches; null while closed.
+    public NodeId? box = null
+    public NodeId? field = null
+    public NodeId? list = null
+    public NodeId? none = null
+    List<PaletteItem> items = List<PaletteItem>()
+    /// The items shown, as indices, the best first.
+    List<i64> hits = List<i64>()
+
+    /// Whether the palette is currently open.
+    public bool isOpen() => !(box is null)
+
+    /// Opens the palette over the window with the focus in its empty field. `name` names the dialog for assistive apps,
+    /// `hint` is the field's placeholder, and `empty` shows when no command matches. Nothing when it is open.
+    public void open(ref this, ref Ui ui, as Text name, by Text hint, for Text empty) uses alloc {
+        if let b = box {
+            return if ui.overlayOpen(b)
+        }
+        let b = ui.overlay(for: ui.root, as: .modal)
+        ui.setOverlayPlacement(b, to: .top)
+        ui.setClosesOutside(b, to: true)
+        ui.setName(b, to: name)
+        // Not a search field: its Esc clears the text first, and a palette's closes.
+        let f = ui.textField(name, to: b)
+        ui.setPlaceholder(f, to: hint)
+        let l = ui.list(to: b, by: 28.0)
+        ui.setName(l, to: name)
+        ui.setLead(l, by: f, wraps: true)
+        ui.setOpensOnClick(l, to: true)
+        let n = ui.label(empty, to: b)
+        box = b
+        field = f
+        list = l
+        none = n
+        ui.focus(f, by: true)
+        refresh(ref ui)
+    }
+
+    /// Closes the palette and gives the focus back. Nothing when it is closed.
+    public void close(ref this, ref Ui ui) uses alloc {
+        let b = box ?? return
+        ui.closeOverlay(b)
+        forget()
+    }
+
+    /// Reads the commands again and ranks them: for an app that changes its commands or the language while the palette
+    /// is open. Nothing when it is closed.
+    public void refresh(ref this, ref Ui ui) uses alloc {
+        return if box is null
+        items.clear()
+        let commands = ui.commands.all()
+        for c in commands {
+            continue unless c.enabled
+            let title = ui.catalogs.resolve(c.title, for: ui.locale, by: ui.formats).text
+            items.append(PaletteItem { id: c.id.copy(), title: title.copy(), group: c.group.copy(),
+                                       shortcut: Chord.display(c.shortcut, mac: ui.convention == .mac) })
+        }
+        filter(ref ui)
+    }
+
+    /// Takes an event of the palette; false when `e` is not one, and the app handles it.
+    public bool handle(ref this, PlatformEvent e, by ref Ui ui, to ref Platform p) uses alloc, console {
+        return false if e.kind != .control
+        let b = box ?? return false
+        let f = field ?? return false
+        let l = list ?? return false
+        if e.source == Access.key(b) && e.key == "dismiss" {
+            ui.forgetDismissed(b)
+            forget()
+            return true
+        }
+        if e.source == Access.key(f) {
+            filter(ref ui) if e.key == "change"
+            return true
+        }
+        return false if e.source != Access.key(l)
+        let row = i64(e.x)
+        return true if e.key != "open" || row < 0 || row >= hits.length
+        let id = items[hits[row]].id.copy()
+        // Closed first: a command that acts on the focused control finds the one focused before.
+        close(ref ui)
+        recordUse(id) if ui.handle(PlatformEvent { kind: .menu, key: id }, to: ref p)
+        return true
+    }
+
+    /// Puts command `id` first in `recent`. The palette does it for what it runs; an app may for what it runs otherwise.
+    public void recordUse(ref this, string id) uses alloc {
+        var next = List<string>()
+        next.append(id.copy())
+        for r in recent {
+            next.append(r) if r != id && next.length < 10
+        }
+        recent = move next
+    }
+
+    public i64 count(NodeId rows) => hits.length
+
+    /// A row: the title, then the group and the shortcut at its end.
+    public void bind(ref Ui ui, for NodeId row, at i64 index) uses alloc {
+        return if index < 0 || index >= hits.length
+        let item = items[hits[index]]
+        // The shortcut is kept left to right in a right-to-left window, as a menu's.
+        let chord = item.shortcut == "" ? "" : $"\u{2066}{item.shortcut}\u{2069}"
+        let made = ui.table.firstChild(row) catch null
+        if made is null {
+            let words = ui.label(Text.verbatim(item.title), to: row)
+            // The kit's class for a label that takes the room left: the rest stands at the row's end.
+            ui.setClass(words, as: "statusMessage", to: true)
+            let side = ui.label(Text.verbatim(item.group), to: row)
+            ui.setClass(side, as: "detail", to: true)
+            ui.setShown(side, to: item.group != "")
+            let keys = ui.label(Text.verbatim(chord), to: row)
+            ui.setClass(keys, as: "trailing", to: true)
+            ui.setShown(keys, to: chord != "")
+            return
+        }
+        let side = (ui.table.nextSibling(made) catch null) ?? return
+        let keys = (ui.table.nextSibling(side) catch null) ?? return
+        ui.setText(made, to: Text.verbatim(item.title))
+        ui.setText(side, to: Text.verbatim(item.group))
+        ui.setShown(side, to: item.group != "")
+        ui.setText(keys, to: Text.verbatim(chord))
+        ui.setShown(keys, to: chord != "")
+    }
+
+    /// Ranks the commands for the field's text and highlights the first.
+    void filter(ref this, ref Ui ui) uses alloc {
+        let f = field ?? return
+        let l = list ?? return
+        let n = none ?? return
+        hits = PaletteRank.order(items.span, for: ui.text(f), by: recent.span)
+        ui.renewRows(l, to: hits.length)
+        ui.focusRow(l, at: hits.length > 0 ? 0 : -1, takeFocus: false)
+        ui.setShown(n, to: hits.length == 0)
+    }
+
+    /// Lets go of what was open.
+    void forget(ref this) {
+        box = null
+        field = null
+        list = null
+        none = null
+        items.clear()
+        hits.clear()
+    }
+}

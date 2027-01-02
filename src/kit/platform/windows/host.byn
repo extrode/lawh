@@ -41,6 +41,7 @@ const u32 hostWmImeStartComp     = 0x010D
 const u32 hostWmImeEndComp       = 0x010E
 const u32 hostWmImeComposition   = 0x010F
 const u32 hostWmCommand          = 0x0111
+const u32 hostWmSysCommand       = 0x0112
 const u32 hostWmTimer            = 0x0113
 const u32 hostWmEnterMenuLoop    = 0x0211
 const u32 hostWmExitMenuLoop     = 0x0212
@@ -406,7 +407,14 @@ public interface IWindowsHostProc {
     void putCaptionTracker(ref this, CaptionButtonTracker tracker)
     bool hasMenuBar()
     void setMenuBarItems(ref this, ReadOnlySpan<PlatformMenuItem> items, bool rtl, bool active) uses alloc
-    string lookupMenuCommand(u32 id) uses alloc
+    WindowsMenuChordMatch menuPick(u32 id) uses alloc
+    WindowsMenuChordMatch menuChord(string chord) uses alloc
+    bool asksClose()
+    void enterDrag(ref this, string files, as string payload)
+    PlatformEvent? dragEvent(ref this, EventKind kind, at i32 x, by i32 y, from u32 allowed, through u32 keyState)
+    void saveFullScreen(ref this, PixelRect normal, bool maximized)
+    PixelRect fullScreenNormal()
+    bool fullScreenMaximized()
     List<u32> syncMenuState(ref this, string command, bool enabled, bool ticked) uses alloc
     void stagePopUp(ref this, ReadOnlySpan<PlatformMenuItem> items, from ReadOnlySpan<DecodedImage> icons, bool rtl) uses alloc
     HostStagedPopUp takePopUp(ref this) uses alloc
@@ -481,6 +489,12 @@ public struct WindowsHostProc : IWindowsHostProc {
     public Arc<Atomic<i64>> wakePending = Arc(Atomic(i64(0)))
     public Arc<Atomic<i64>> wakePostCount = Arc(Atomic(i64(0)))
     public bool dialogOpen = false
+    /// The files (one per line) and payload of the drag over the window, read at its enter (R40).
+    public string dragFiles = ""
+    public string dragPayload = ""
+    /// The placement full screen was entered from (R44).
+    public PixelRect savedNormal = PixelRect {}
+    public bool savedMaximized = false
 
     public static WindowsHostProc make(
         i64 window,
@@ -575,12 +589,35 @@ public struct WindowsHostProc : IWindowsHostProc {
         menuBarActive = active
     }
 
-    public string lookupMenuCommand(u32 id) uses alloc {
-        if let entry = menuBarPlan.lookup(id) {
-            return entry.command
-        }
-        return ""
+    public WindowsMenuChordMatch menuPick(u32 id) uses alloc => menuBarPlan.resolveId(id)
+    public WindowsMenuChordMatch menuChord(string chord) uses alloc => menuBarPlan.resolveChord(chord)
+    public bool asksClose() => sessionState.wantsClose
+
+    public void enterDrag(ref this, string files, as string payload) {
+        dragFiles = files
+        dragPayload = payload
     }
+
+    /// The event for one `IDropTarget` callback at client pixel `x`, `y`; an exit or a drop ends the drag.
+    public PlatformEvent? dragEvent(ref this, EventKind kind, at i32 x, by i32 y, from u32 allowed, through u32 keyState) {
+        var event = PlatformEvent { kind: .dragExit }
+        if kind != .dragExit {
+            event = dragEventFromNative(kind, at: x, by: y, for: i64(winState.scale96), from: allowed, through: keyState, to: dragFiles, as: dragPayload)
+        }
+        if kind == .dragExit || kind == .drop {
+            dragFiles = ""
+            dragPayload = ""
+        }
+        return event
+    }
+
+    public void saveFullScreen(ref this, PixelRect normal, bool maximized) {
+        savedNormal = normal
+        savedMaximized = maximized
+    }
+
+    public PixelRect fullScreenNormal() => savedNormal
+    public bool fullScreenMaximized() => savedMaximized
 
     public List<u32> syncMenuState(ref this, string command, bool enabled, bool ticked) uses alloc =>
         menuBarPlan.syncState(for: command, enabled: enabled, ticked: ticked)
@@ -1012,6 +1049,54 @@ comptime if Target.os is .windows {
     }
 }
 
+comptime if Target.os is .windows {
+    /// Does what a menu pick or chord resolved to (R41): a `menu`, `quit` or `quitRequest` event, or a standard role.
+    /// Called outside any `Callbacks.call`.
+    void hostDeliverMenu(WindowsMenuChordMatch match, to i64 hwnd, for u64 procKey, at i64 blockAddr) uses alloc {
+        unsafe because "procKey is a live PermanentKey<IWindowsHostProc>" {
+            let asks = Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), else: false, p => p.asksClose())
+            if let ev = match.event(asksClose: asks) {
+                WindowsPump.handleMessage(blockAddr, as: hostWmCommand, by: ev, needsAnswer: false)
+                return
+            }
+            hostRunStandard(match.command, for: hwnd, by: procKey) if match.kind == .standard
+        }
+    }
+
+    /// Runs the standard item `role` other than `quit` (R41, R44). An off-screen run shows nothing, so it does nothing.
+    void hostRunStandard(string role, for i64 hwnd, by u64 procKey) uses alloc {
+        unsafe because "hwnd is a live HWND and procKey is a live PermanentKey<IWindowsHostProc>" {
+            let key = bitcast<PermanentKey<IWindowsHostProc>>(procKey)
+            return if Callbacks.call(key, else: true, p => p.isOffscreenMode())
+            let maximized = Callbacks.call(key, else: WindowState {}, p => p.windowState()).maximized
+            if role == "about" {
+                let title = Callbacks.call(key, else: "", p => p.titleText())
+                let buttons = List<string>()
+                Callbacks.call(key, p => p.setDialogOpen(open: true))
+                let _ = WindowsDialogs.showAlert(hwnd, as: title, by: title, to: Lawh.version(), for: buttons.span, offscreen: false)
+                Callbacks.call(key, p => p.setDialogOpen(open: false))
+            } else if role == "full-screen" {
+                if isFullScreenStyle(u32(hostGetWindowLong(bitcast<c_void*>(hwnd), hostGwlStyle))) {
+                    let normal = Callbacks.call(key, else: PixelRect {}, p => p.fullScreenNormal())
+                    let wasMaximized = Callbacks.call(key, else: false, p => p.fullScreenMaximized())
+                    let _ = WindowsShell.markFullScreen(hwnd, on: false)
+                    Win32Window.leaveFullScreen(hwnd, to: normal, maximized: wasMaximized)
+                } else {
+                    let normal = Win32Window.enterFullScreen(hwnd)
+                    return if normal.width() == 0
+                    Callbacks.call(key, p => p.saveFullScreen(normal, maximized: maximized))
+                    let _ = WindowsShell.markFullScreen(hwnd, on: true)
+                }
+            } else {
+                let code = WindowsMenu.systemCommand(for: role, maximized: maximized)
+                if code != 0 {
+                    let _ = hostPostMessage(bitcast<c_void*>(hwnd), hostWmSysCommand, u64(code), 0)
+                }
+            }
+        }
+    }
+}
+
 /// Runs pump-level blocking jobs (`alert`, `chooseFile`, `popUpMenu`, `beginDrag`) from `runWinPumpJob` (R6).
 void runHostPumpJob(i64 blockAddr, for PumpJob job) uses alloc {
     comptime if Target.os is .windows {
@@ -1074,17 +1159,16 @@ void runHostPumpJob(i64 blockAddr, for PumpJob job) uses alloc {
                         let pickedId = WindowsMenu.trackPopUp(native.handle, for: hwnd, at: sx, by: sy, as: exclude, rtl: job.flag)
                         native.destroy()
                         if pickedId > 0 {
-                            if let entry = plan.lookup(pickedId) {
-                                if entry.command != "" && q != 0 {
-                                    Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(PlatformEvent { kind: .menu, key: entry.command }))
-                                }
-                            }
+                            hostDeliverMenu(plan.resolveId(pickedId), to: hwnd, for: procKey, at: blockAddr)
                         }
                     }
                 }
                 case .beginDrag: {
                     let paths = job.itemList()
-                    let _ = startShellDrag(hwnd, from: paths, as: job.detail, for: job.ops)
+                    let done = startShellDrag(hwnd, from: paths, as: job.detail, for: job.ops)
+                    if q != 0 {
+                        Callbacks.call(bitcast<PermanentKey<IEventQueue>>(q), h => h.push(PlatformEvent { kind: .dragEnd, ops: done }))
+                    }
                 }
                 default: {}
             }
@@ -1219,9 +1303,17 @@ i64 hostWndProc(c_void* hwndPtr, u32 msg, u64 wParam, i64 lParam) uses alloc {
                 let nextDec = dec
                 Callbacks.call(key, p => p.putKeyDecoder(nextDec))
                 return hostDefWindowProc(hwndPtr, msg, wParam, lParam) if res.passToSystem
-                if res.event is not null {
+                if let ev = res.event {
                     Callbacks.call(key, p => p.noteDrivenDelivered())
-                    WindowsPump.handleMessage(blockAddr, as: msg, by: res.event, needsAnswer: false)
+                    // R41: a chord a menu item owns is that item's, never also a `key`.
+                    if ev.kind == .key {
+                        let match = Callbacks.call(key, else: WindowsMenuChordMatch {}, p => p.menuChord(ev.key))
+                        if match.kind != .none {
+                            hostDeliverMenu(match, to: hwnd, for: procKey, at: blockAddr)
+                            return 0
+                        }
+                    }
+                    WindowsPump.handleMessage(blockAddr, as: msg, by: ev, needsAnswer: false)
                 }
                 return 0
             }
@@ -1298,12 +1390,12 @@ i64 hostWndProc(c_void* hwndPtr, u32 msg, u64 wParam, i64 lParam) uses alloc {
                 return 0
             }
 
-            // Menu bar command (R40).
+            // Menu bar command (R41).
             if msg == hostWmCommand {
                 let id = u32(wParam & 0xFFFF)
-                let cmd = Callbacks.call(key, else: "", p => p.lookupMenuCommand(id))
-                if cmd != "" {
-                    WindowsPump.handleMessage(blockAddr, as: msg, by: PlatformEvent { kind: .menu, key: cmd }, needsAnswer: false)
+                let match = Callbacks.call(key, else: WindowsMenuChordMatch {}, p => p.menuPick(id))
+                if match.kind != .none {
+                    hostDeliverMenu(match, to: hwnd, for: procKey, at: blockAddr)
                     return 0
                 }
             }
@@ -1763,7 +1855,7 @@ public struct WindowsHost : IPlatformHost {
             }
             hostAttachProcKey(hwnd, to: pKey)
 
-            let dropTgt = WindowsDrag.registerTarget(hwnd, for: 0, at: i64(scale96))
+            let dropTgt = WindowsDrag.registerTarget(hwnd, for: pump.blockAddr, at: i64(scale96))
 
             return WindowsHost {
                 window: hwnd,

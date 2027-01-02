@@ -26,6 +26,7 @@ Enacted 2026-12-31:
   tree each, fake host `ax-fault` emission, `AxExcuse` matching and unused-excuse failure (R32, R33), and the 5 ms
   budget on 1,000 elements (R37).
 - `UiFuzz` (`src/kit/ui/testkit/fuzz.byn`, `uiFuzzRules`) and `tests/ui-fuzz.test.byn`: evaluates `AxRules.all()` after
-  every step of live gallery fuzz runs (200 seeds x 100 steps) and fails on unused excuses.
+  every step of live gallery fuzz runs and fails on unused excuses. The check runs the breaking and passing trees of
+  each rule and 3 seeds of 40 steps; the 200 seeds x 100 steps are a `@nightly` test.
 - `tests/driver-ax-audit.test.byn` and `scripts/release-check.sh`: runs `AxRules.all()` over live driver accessibility
   snapshots of the real gallery (R36).

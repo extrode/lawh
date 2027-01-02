@@ -1,0 +1,409 @@
+// Spell checking with the system's dictionaries (Midad's spec 031 S2): NSSpellChecker on macOS, none elsewhere, and a
+// scripted stand-in for tests. Plain functions, not host calls, so a task's work can run them off the UI thread. Apple
+// doesn't say that NSSpellChecker may be called off the main thread; on macOS 26.6.2 it gave the same answers there,
+// from eight threads at once too. A `SpellChecker` and its shares still make one call at a time.
+
+/// NSRange: UTF-16 units.
+@cLayout
+struct SpellUnits {
+    c_ulong location
+    c_ulong length
+}
+
+comptime if Target.os is .macos {
+    @link(framework: "AppKit")
+    extern c {
+        @cName("CFStringCreateWithCharacters") c_void*? spellMake(c_void*? alloc, readonly u16* chars, c_long count)
+        @cName("objc_msgSend") c_ulong spellCount(c_void* receiver, c_void* selector)
+        @cName("objc_msgSend") c_void* spellItem(c_void* receiver, c_void* selector, c_ulong index)
+        @cName("objc_msgSend") c_ulong spellSize(c_void* receiver, c_void* selector, c_ulong encoding)
+        @cName("objc_msgSend") bool spellRead(c_void* receiver, c_void* selector, u8* buffer, c_ulong max, c_ulong encoding)
+        @cName("objc_msgSend") bool spellAsk(c_void* receiver, c_void* selector, c_void* object)
+        @cName("objc_msgSend") void spellTell(c_void* receiver, c_void* selector, c_void* object)
+        @cName("objc_msgSend") c_long spellNewTag(c_void* receiver, c_void* selector)
+        @cName("objc_msgSend") void spellClose(c_void* receiver, c_void* selector, c_long tag)
+        @cName("objc_msgSend") void spellIgnore(c_void* receiver, c_void* selector, c_void* word, c_long tag)
+        @cName("objc_msgSend") SpellUnits spellNext(c_void* receiver, c_void* selector, c_void* text, c_long start, c_void* language, bool wrap, c_long tag, c_void*? words)
+        @cName("objc_msgSend") c_void*? spellGuess(c_void* receiver, c_void* selector, SpellUnits range, c_void* text, c_void* language, c_long tag)
+    }
+
+    /// NSString.h `NSUTF8StringEncoding`.
+    const u64 spellUtf8 = 4
+
+    /// The app's NSSpellChecker, never released.
+    i64 spellShared() {
+        unsafe because "a class method that gives the one shared object" {
+            return bitcast<i64>(imageSend(imageClass(c"NSSpellChecker"), imageSelector(c"sharedSpellChecker")))
+        }
+    }
+
+    /// `text` as an NSString autoreleased into the caller's pool. From UTF-16: CFStringCreateWithBytes drops a leading
+    /// U+FEFF, which would shift every range.
+    i64 spellString(string text) uses alloc {
+        let units = Native.utf16(text)
+        unsafe because "CFStringCreateWithCharacters copies the units; the string goes to the caller's pool" {
+            let made = spellMake(null, units.span.pointer, c_long(units.length)) ?? panic("kit.platform: no string")
+            return bitcast<i64>(imageSend(made, imageSelector(c"autorelease")))
+        }
+    }
+
+    /// The strings of the NSArray `list`.
+    List<string> spellTexts(i64 list) uses alloc {
+        var texts = List<string>()
+        unsafe because "list is a live NSArray of NSString; the buffer holds size + 1 bytes, NSString writes at most that" {
+            let all = bitcast<c_void*>(list)
+            for i in 0..i64(spellCount(all, imageSelector(c"count"))) {
+                let s = spellItem(all, imageSelector(c"objectAtIndex:"), c_ulong(i))
+                let size = i64(spellSize(s, imageSelector(c"lengthOfBytesUsingEncoding:"), c_ulong(spellUtf8)))
+                var buffer = List<u8>()
+                for _ in 0..size + 1 {
+                    buffer.append(0)
+                }
+                continue if !spellRead(s, imageSelector(c"getCString:maxLength:encoding:"), buffer.mutableSpan().pointer, c_ulong(size + 1), c_ulong(spellUtf8))
+                texts.append(Utf8.tryDecode(buffer[0..size]) ?? "")
+            }
+        }
+        return texts
+    }
+
+    /// Whether `checker` has a dictionary for NSString `language`. Asked before each use: given a language it lacks,
+    /// NSSpellChecker finds no mistakes.
+    bool spellHas(i64 checker, for i64 language) {
+        unsafe because "both are live objects; the array is autoreleased into the caller's pool" {
+            let all = imageSend(bitcast<c_void*>(checker), imageSelector(c"availableLanguages"))
+            return spellAsk(all, imageSelector(c"containsObject:"), bitcast<c_void*>(language))
+        }
+    }
+
+    /// `SpellChecker.check` inside the caller's autorelease pool.
+    List<SpellRange>? spellCheck(List<string> texts, by string language, for i64 tag) uses alloc {
+        let checker = spellShared()
+        let name = spellString(language)
+        return null if !spellHas(checker, for: name)
+        var found = List<SpellRange>()
+        for i in 0..texts.length {
+            let offsets = Utf16Map.byteOffsets(texts[i].bytes)
+            let text = spellString(texts[i])
+            var i64 at = 0
+            while at < offsets.length - 1 {
+                unsafe because "checker, text and name are live objects" {
+                    let next = spellNext(bitcast<c_void*>(checker), imageSelector(c"checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:"),
+                                         bitcast<c_void*>(text), c_long(at), bitcast<c_void*>(name), wrap: false, tag: c_long(tag), words: null)
+                    let range = SpellRange.fromUnits(i64(next.location), by: i64(next.length), at: offsets, for: i) ?? break
+                    found.append(range)
+                    at = i64(next.location) + i64(next.length)
+                }
+            }
+        }
+        return found
+    }
+
+    /// `SpellChecker.guesses` inside the caller's autorelease pool.
+    List<string>? spellGuesses(string word, by string language, for i64 tag) uses alloc {
+        let checker = spellShared()
+        let name = spellString(language)
+        return null if !spellHas(checker, for: name)
+        let text = spellString(word)
+        unsafe because "checker, text and name are live objects; the range is the whole text" {
+            let whole = SpellUnits { location: c_ulong(0), length: spellCount(bitcast<c_void*>(text), imageSelector(c"length")) }
+            let list = spellGuess(bitcast<c_void*>(checker), imageSelector(c"guessesForWordRange:inString:language:inSpellDocumentWithTag:"),
+                                  whole, bitcast<c_void*>(text), bitcast<c_void*>(name), c_long(tag)) ?? return List<string>()
+            return spellTexts(bitcast<i64>(list))
+        }
+    }
+}
+
+/// A misspelled word: bytes `[start, end)` of text number `text` of the checked list.
+public struct SpellRange {
+    public i64 text
+    public i64 start
+    public i64 end
+
+    /// UTF-16 units `[start, start + length)` of text number `text` as its bytes, `offsets` being the text's
+    /// `Utf16Map.byteOffsets`; null when they are empty or not inside the text (NSNotFound).
+    public static SpellRange? fromUnits(i64 start, by i64 length, at List<i64> offsets, for i64 text) {
+        let last = offsets.length - 1
+        return null if start < 0 || start >= last || length <= 0 || length > last - start
+        return SpellRange { text: text, start: offsets[start], end: offsets[start + length] }
+    }
+}
+
+/// A document's own list of ignored words, from `openDocument` until `closeDocument`.
+public struct SpellDocument {
+    public i64 tag
+}
+
+/// A word `SpellChecker.fake` calls misspelled in `language`, and its guesses.
+public struct SpellEntry {
+    public string language
+    public string word
+    public List<string> guesses = List<string>()
+}
+
+struct SpellIgnored {
+    i64 tag
+    string word
+}
+
+/// What a checker's shares have in common: the stand-in's words, all empty for the system's.
+struct SpellBook {
+    bool isFake = false
+    List<string> languages = List<string>()
+    List<SpellEntry> entries = List<SpellEntry>()
+    List<SpellIgnored> ignored = List<SpellIgnored>()
+    List<string> learned = List<string>()
+    i64 lastTag = 0
+
+    bool hasLanguage(string language) {
+        for l in languages {
+            return true if l == language
+        }
+        return false
+    }
+
+    bool hasLearned(string word) {
+        for w in learned {
+            return true if w == word
+        }
+        return false
+    }
+
+    /// Whether `word` was learned, or is ignored in document `tag`.
+    bool isAccepted(string word, for i64 tag) {
+        for w in ignored {
+            return true if w.tag == tag && w.word == word
+        }
+        return hasLearned(word)
+    }
+}
+
+/// The system's spell checker, or a scripted one. Each call may wait for the system (the first for a language takes
+/// longest): make it in a task's work with a `share`, not on the UI thread. Languages are the system's own names
+/// (`en`, `en_GB`, `ar`), always given, never guessed from the text. A word is ignored and learned exactly as it is
+/// spelled, so `كتااب` and `كِتَااب` are two words: to treat them as one, check, ignore and learn the bare form.
+public struct SpellChecker {
+    Arc<Mutex<SpellBook>> book
+
+    /// The system's. Only macOS has one for now: elsewhere `languages` is empty and `check` gives null.
+    public static SpellChecker system() uses alloc => SpellChecker { book: Arc(Mutex(SpellBook {})) }
+
+    /// A stand-in with these `languages`, for tests: every occurrence of an entry's word is misspelled, inside a longer
+    /// word too, and all else is correct.
+    public static SpellChecker fake(move List<string> languages, by move List<SpellEntry> entries) uses alloc {
+        return SpellChecker { book: Arc(Mutex(SpellBook { isFake: true, languages: move languages, entries: move entries })) }
+    }
+
+    /// The first of `languages` that is `base` (`en`) or a region's form of it (`en_GB`), never another language that
+    /// starts alike (`ars` for `ar`); null when there is none.
+    public static string? pickLanguage(string base, from List<string> languages) uses alloc {
+        for l in languages {
+            return l.copy() if l == base || l.startsWith($"{base}_") || l.startsWith($"{base}-")
+        }
+        return null
+    }
+
+    /// Another handle on the same checker, for a job.
+    public SpellChecker share() uses alloc => SpellChecker { book: book.share() }
+
+    /// The languages that have a dictionary, in the user's order of preference. Ask now and then, not per check.
+    public List<string> languages() uses alloc {
+        let g = book.value.lock()
+        var names = List<string>()
+        if g.value.isFake {
+            for l in g.value.languages {
+                names.append(l.copy())
+            }
+            return names
+        }
+        comptime if Target.os is .macos {
+            unsafe because "the array is autoreleased into the pool popped here" {
+                let pool = imagePoolPush()
+                names = spellTexts(bitcast<i64>(imageSend(bitcast<c_void*>(spellShared()), imageSelector(c"availableLanguages"))))
+                imagePoolPop(pool)
+            }
+        }
+        return names
+    }
+
+    /// A new document, never one an earlier call gave. Close it with `closeDocument`.
+    public SpellDocument openDocument() {
+        let g = book.value.lock()
+        if !g.value.isFake {
+            comptime if Target.os is .macos {
+                unsafe because "a class method that gives a number" {
+                    return SpellDocument { tag: i64(spellNewTag(imageClass(c"NSSpellChecker"), imageSelector(c"uniqueSpellDocumentTag"))) }
+                }
+            }
+        }
+        g.value.lastTag += 1
+        return SpellDocument { tag: g.value.lastTag }
+    }
+
+    /// Forgets the words ignored in `document`. Call it once the document's jobs are done.
+    public void closeDocument(SpellDocument document) {
+        let g = book.value.lock()
+        if !g.value.isFake {
+            comptime if Target.os is .macos {
+                unsafe because "the shared checker is live" {
+                    spellClose(bitcast<c_void*>(spellShared()), imageSelector(c"closeSpellDocumentWithTag:"), c_long(document.tag))
+                }
+            }
+            return
+        }
+        var i = 0
+        while i < g.value.ignored.length {
+            if g.value.ignored[i].tag == document.tag {
+                g.value.ignored.remove(from: i, until: i + 1)
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    /// The misspelled words of `texts` (words or whole lines), text by text and in order; null when `language` has no
+    /// dictionary, which says nothing about the texts. A word's range includes its harakat.
+    public List<SpellRange>? check(List<string> texts, by string language, for SpellDocument document) uses alloc {
+        let g = book.value.lock()
+        if !g.value.isFake {
+            comptime if Target.os is .macos {
+                unsafe because "the pool is popped here" {
+                    let pool = imagePoolPush()
+                    let found = spellCheck(texts, by: language, for: document.tag)
+                    imagePoolPop(pool)
+                    return found
+                }
+            } else {
+                return null
+            }
+        }
+        return null if !g.value.hasLanguage(language)
+        var found = List<SpellRange>()
+        for i in 0..texts.length {
+            var i64 at = 0
+            while true {
+                // The next word from `at`, the longest of those that start there.
+                var i64 start = -1
+                var i64 end = -1
+                for e in g.value.entries {
+                    continue if e.language != language || e.word == "" || g.value.isAccepted(e.word, for: document.tag)
+                    let p = texts[i].position(e.word, from: at) ?? continue
+                    if start < 0 || p < start || (p == start && p + e.word.length > end) {
+                        start = p
+                        end = p + e.word.length
+                    }
+                }
+                break if start < 0
+                found.append(SpellRange { text: i, start: start, end: end })
+                at = end
+            }
+        }
+        return found
+    }
+
+    /// What `word` may have been meant to be, best first, empty when there is no guess; null when `language` has no
+    /// dictionary.
+    public List<string>? guesses(string word, by string language, for SpellDocument document) uses alloc {
+        let g = book.value.lock()
+        if !g.value.isFake {
+            comptime if Target.os is .macos {
+                unsafe because "the pool is popped here" {
+                    let pool = imagePoolPush()
+                    let found = spellGuesses(word, by: language, for: document.tag)
+                    imagePoolPop(pool)
+                    return found
+                }
+            } else {
+                return null
+            }
+        }
+        return null if !g.value.hasLanguage(language)
+        var found = List<string>()
+        for e in g.value.entries {
+            continue if e.language != language || e.word != word
+            for w in e.guesses {
+                found.append(w.copy())
+            }
+        }
+        return found
+    }
+
+    /// Calls `word` correct in `document`, in every language, until it closes. False when there is no checker.
+    public bool ignore(string word, for SpellDocument document) uses alloc {
+        let g = book.value.lock()
+        if !g.value.isFake {
+            comptime if Target.os is .macos {
+                unsafe because "the string is autoreleased into the pool popped here" {
+                    let pool = imagePoolPush()
+                    spellIgnore(bitcast<c_void*>(spellShared()), imageSelector(c"ignoreWord:inSpellDocumentWithTag:"), bitcast<c_void*>(spellString(word)), c_long(document.tag))
+                    imagePoolPop(pool)
+                }
+                return true
+            } else {
+                return false
+            }
+        }
+        g.value.ignored.append(SpellIgnored { tag: document.tag, word: word.copy() })
+        return true
+    }
+
+    /// Adds `word` to the user's own dictionary, which every app reads and which stays. False when there is no checker.
+    public bool learn(string word) uses alloc {
+        let g = book.value.lock()
+        if !g.value.isFake {
+            comptime if Target.os is .macos {
+                unsafe because "the string is autoreleased into the pool popped here" {
+                    let pool = imagePoolPush()
+                    spellTell(bitcast<c_void*>(spellShared()), imageSelector(c"learnWord:"), bitcast<c_void*>(spellString(word)))
+                    imagePoolPop(pool)
+                }
+                return true
+            } else {
+                return false
+            }
+        }
+        g.value.learned.append(word.copy()) if !g.value.hasLearned(word)
+        return true
+    }
+
+    /// Takes `word` out of the user's own dictionary. False when there is no checker.
+    public bool unlearn(string word) uses alloc {
+        let g = book.value.lock()
+        if !g.value.isFake {
+            comptime if Target.os is .macos {
+                unsafe because "the string is autoreleased into the pool popped here" {
+                    let pool = imagePoolPush()
+                    spellTell(bitcast<c_void*>(spellShared()), imageSelector(c"unlearnWord:"), bitcast<c_void*>(spellString(word)))
+                    imagePoolPop(pool)
+                }
+                return true
+            } else {
+                return false
+            }
+        }
+        for i in 0..g.value.learned.length {
+            if g.value.learned[i] == word {
+                g.value.learned.remove(from: i, until: i + 1)
+                break
+            }
+        }
+        return true
+    }
+
+    /// Whether `word` is in the user's own dictionary.
+    public bool hasLearned(string word) uses alloc {
+        let g = book.value.lock()
+        if !g.value.isFake {
+            comptime if Target.os is .macos {
+                unsafe because "the string is autoreleased into the pool popped here" {
+                    let pool = imagePoolPush()
+                    let known = spellAsk(bitcast<c_void*>(spellShared()), imageSelector(c"hasLearnedWord:"), bitcast<c_void*>(spellString(word)))
+                    imagePoolPop(pool)
+                    return known
+                }
+            } else {
+                return false
+            }
+        }
+        return g.value.hasLearned(word)
+    }
+}

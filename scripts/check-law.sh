@@ -13,6 +13,8 @@ fi
 # `--only` matches a substring, so the tests declared with the prefix (a spec number may stand before it) must all run.
 declared=$(grep -rhcE "^test \"([0-9]{3} )?$id:" tests | paste -sd+ - | bc)
 [ "$declared" -gt 0 ] || { echo "check-law: no test named $id: in tests/" >&2; exit 1; }
+named=$(grep -rhcE "^test \"[^\"]*$id:" tests | paste -sd+ - | bc)
+[ "$named" = "$declared" ] || { echo "check-law: $named test(s) contain $id: but only $declared start with it" >&2; exit 1; }
 if [ "${LAWH_TEST_PASSED:-}" = 1 ]; then
   echo "check-law: $declared test(s) declared for $id; the suite passed in this run"
   exit 0
