@@ -20,14 +20,14 @@
 ## Questions
 
 ### Q1. Judging the macOS look (about 10 minutes of your screen)
-- [ ] Open the gallery and title-bar demos now; I merge if you like them (recommended)
-- [ ] Merge into `dev` now, I'll judge later
+- [x] Open the gallery and title-bar demos now; I merge if you like them (recommended)
+- [x] Merge into `dev` now, I'll judge later
 
 Meanwhile: the branch stays out of `dev`.
 Note:
 
 ### Q2. Should sidebars get the system's translucent material by default?
-- [ ] No, only where the app asks (recommended): as built; saves up to about 5 MB per window
+- [x] No, only where the app asks (recommended): as built; saves up to about 5 MB per window
 - [ ] Yes, as in Finder
 
 Meanwhile: only where the app asks.

@@ -35,7 +35,7 @@ Done: you allowed screen use in chat on 12-27; T35 and T36 are running.
 Meanwhile: no look work starts. Note:
 
 ### 3. Markdown editing for Midad (L4, L5, L7) before the native look and Windows?
-- [ ] Yes, keep going on it (recommended: an app is waiting)
+- [x] Yes, keep going on it (recommended: an app is waiting)
 - [ ] No, look and Windows first
 Meanwhile: L4 starts. Note:
 
@@ -46,7 +46,7 @@ Answer: owner, in chat: "Assist Midad in this". Free the spare buffer; queued as
 Meanwhile: both kept. Note:
 
 ### 5. Spec 020 radio buttons: keep arrows in one Tab stop? (AppKit gives each radio its own Tab stop; arrows do nothing)
-- [ ] Keep ours: one stop, arrows move (recommended: as on Windows and the web)
+- [x] Keep ours: one stop, arrows move (recommended: as on Windows and the web)
 - [ ] Follow AppKit
 Meanwhile: ours kept. Note:
 
