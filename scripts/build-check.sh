@@ -1,9 +1,9 @@
 #!/bin/bash
 # what: build every main.byn tracked by git outside tests/ (the drivers, demos and tools that `bayan test` never builds)
-#       and docs/guide/ (scripts/guide-check.sh) into tmp/build-check/, JOBS (default 6) at a time.
-#       Prints "ok <path>" or "FAIL <path>" with the first error line, in a fixed order. Exit 0 when all build, 1 otherwise.
+#       and docs/guide/ (scripts/guide-check.sh) into tmp/build-check/, JOBS (default 3) at a time.
+#       Prints "ok <path>" or "FAIL <path>" with its first 5 error lines, in a fixed order. Exit 0 when all build, 1 otherwise.
 #       --core builds only the targets in `core` below, for this host: a quick check while coding, not a release pass.
-# use:  [JOBS=6] bash scripts/build-check.sh [--core]
+# use:  [JOBS=3] bash scripts/build-check.sh [--core]
 set -uo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-all}
@@ -19,8 +19,10 @@ fi
 [ -n "$bayan" ] || { echo "build-check: no bayan; set BAYAN" >&2; exit 1; }
 # This tree's programs outgrow Bayān's default cache cap (2048 MB), and builds then evict each other.
 export BAYAN_CACHE_MAX_MB=${BAYAN_CACHE_MAX_MB:-8192}
+# Large monolithic C compiles under concurrent jobs can exceed Bayān's default 600 s timeout.
+export BAYAN_CC_TIMEOUT_S=${BAYAN_CC_TIMEOUT_S:-1800}
 out=tmp/build-check
-jobs=${JOBS:-6}
+jobs=${JOBS:-3}
 mkdir -p "$out/logs"
 rm -f "$out"/logs/*
 n=0
@@ -33,7 +35,7 @@ build_one() {
     echo "ok $label" >"$out/logs/$id.out"
     echo 0 >"$out/logs/$id.rc"
   else
-    { echo "FAIL $label"; echo "$log" | grep -m1 '^error' | sed 's/^/  /'; } >"$out/logs/$id.out"
+    { echo "FAIL $label"; echo "$log" | grep -m5 '^error' | sed 's/^/  /'; } >"$out/logs/$id.out"
     echo 1 >"$out/logs/$id.rc"
   fi
 }

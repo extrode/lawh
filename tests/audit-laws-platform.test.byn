@@ -1,0 +1,185 @@
+// Audit fixes of 2026-12: the Windows host's drops, drag end, standard menu items and chords (spec 022 R40, R41, R44),
+// and the scripts that check the laws. Win32 itself runs on a Windows host only, so the calls that join these pure parts
+// to it are checked in the source text: taking one out must fail here on every system.
+import kit.platform
+import kit.platform.windows
+
+WindowsHostProc auditProc(i32 scale96 = 96) uses alloc {
+    let wakePending = Arc(Atomic(i64(0)))
+    let wakePosts = Arc(Atomic(i64(0)))
+    return WindowsHostProc.make(
+        42,
+        at: 0,
+        for: WindowState.opened(800, by: 600, at: scale96, from: 1.0, keepHidden: false),
+        as: "Audit",
+        from: WindowsDriven.off(),
+        by: wakePending.share(),
+        to: wakePosts.share(),
+    )
+}
+
+List<PlatformMenuItem> auditMenu() uses alloc {
+    return [
+        PlatformMenuItem { kind: .menu, title: "File" },
+        PlatformMenuItem { kind: .item, title: "Save", command: "file.save", chord: "ctrl-s" },
+        PlatformMenuItem { kind: .item, title: "Print", command: "file.print", chord: "ctrl-p", enabled: false },
+        PlatformMenuItem { kind: .standard, title: "Quit", command: "quit", chord: "ctrl-q" },
+        PlatformMenuItem { kind: .standard, title: "Minimize", command: "minimize", chord: "ctrl-m" },
+        PlatformMenuItem { kind: .standard, title: "Zoom", command: "zoom" },
+        PlatformMenuItem { kind: .standard, title: "Full Screen", command: "full-screen" },
+        PlatformMenuItem { kind: .standard, title: "About", command: "about" },
+        PlatformMenuItem { kind: .end },
+    ]
+}
+
+/// Where `mark` first stands in `text` at or after byte `start`; -1 when it does not.
+i64 auditFind(string text, for string mark, from i64 start = 0) {
+    let all = text.bytes
+    let want = mark.bytes
+    for at in start..all.length - want.length + 1 {
+        var i = 0
+        while i < want.length && all[at + i] == want[i] {
+            i += 1
+        }
+        return at if i == want.length
+    }
+    return -1
+}
+
+/// How often `mark` stands in `text`.
+i64 auditCount(string text, for string mark) {
+    var count = 0
+    var at = auditFind(text, for: mark)
+    while at >= 0 {
+        count += 1
+        at = auditFind(text, for: mark, from: at + mark.length)
+    }
+    return count
+}
+
+/// The text of `path` between `start` and the next `end`; a missing file or mark fails the test.
+string auditPart(string path, from string start, to string end) uses alloc, fs {
+    let text = Io.readText(path) catch ""
+    let at = auditFind(text, for: start)
+    assert at >= 0
+    let first = at + start.length
+    let last = auditFind(text, for: end, from: first)
+    assert last >= first
+    return text[first..last].copy()
+}
+
+test "PLA-001: a drag event has the enter's files and payload, in points at the window's scale" {
+    var proc = auditProc(scale96: 144)
+    proc.enterDrag("C:\\a.txt\nC:\\b.txt", as: "rows")
+    let List<EventKind> kinds = [.dragEnter, .dragOver, .drop]
+    for kind in kinds {
+        let e = proc.dragEvent(kind, at: 150, by: 300, from: WindowsDrag.effectCopy(), through: 0x0008) ?? panic("no event")
+        assert e.kind == kind
+        assert e.x == 100.0 && e.y == 200.0
+        assert e.text == "C:\\a.txt\nC:\\b.txt" && e.key == "rows"
+        assert e.ops == PlatformDrag.copy() && e.ctrl && !e.shift
+    }
+}
+
+test "PLA-001: an exit or a drop forgets the files, so the next drag cannot have them" {
+    let List<EventKind> ends = [.dragExit, .drop]
+    for end in ends {
+        var proc = auditProc()
+        proc.enterDrag("C:\\a.txt", as: "rows")
+        let last = proc.dragEvent(end, at: 1, by: 1, from: 1, through: 0) ?? panic("no event")
+        assert last.kind == end
+        if end == .dragExit {
+            assert last.text == "" && last.key == ""
+        }
+        let next = proc.dragEvent(.dragOver, at: 1, by: 1, from: 1, through: 0) ?? panic("no event")
+        assert next.text == "" && next.key == ""
+    }
+}
+
+test "PLA-001: every drop target callback sends its event, and a drop answers what was accepted before it" {
+    let path = "src/kit/platform/windows/drag.byn"
+    let enter = auditPart(path, from: "i32 winDropEnter(", to: "@exportC")
+    assert enter.contains("dataObjectReadFiles(") && enter.contains("dataObjectReadPayload(")
+    assert enter.contains("sendDropEvent(bitcast<i64>(self), as: .dragEnter")
+    assert auditPart(path, from: "i32 winDropOver(", to: "@exportC").contains("sendDropEvent(bitcast<i64>(self), as: .dragOver")
+    assert auditPart(path, from: "i32 winDropLeave(", to: "@exportC").contains("sendDropEvent(bitcast<i64>(self), as: .dragExit")
+    let beforeTurn = auditPart(path, from: "i32 winDropPerform(", to: "sendDropEvent(")
+    assert beforeTurn.contains("resolveDropEffect(")
+    assert auditPart(path, from: "void sendDropEvent(", to: "@exportC").contains("needsAnswer: true")
+    let host = Io.readText("src/kit/platform/windows/host.byn") catch ""
+    assert host.contains("WindowsDrag.registerTarget(hwnd, for: pump.blockAddr")
+}
+
+test "PLA-002: an outgoing drag ends in one dragEnd with the operation done" {
+    let job = auditPart("src/kit/platform/windows/host.byn", from: "case .beginDrag: {", to: "default: {}")
+    assert job.contains("let done = startShellDrag(")
+    assert auditCount(job, for: "PlatformEvent { kind: .dragEnd, ops: done }") == 1
+}
+
+test "PLA-003: a picked standard item is its role, never a menu event" {
+    let items = auditMenu()
+    let plan = WindowsMenuPlan.buildBar(items.span, rtl: false)
+    var proc = auditProc()
+    proc.setMenuBarItems(items.span, rtl: false, active: true)
+    for role in ["quit", "minimize", "zoom", "full-screen", "about"] {
+        let ids = plan.ids(for: role)
+        assert ids.length == 1
+        let pick = proc.menuPick(ids[0])
+        assert pick.kind == .standard && pick.command == role
+        if role == "quit" {
+            let plain = pick.event(asksClose: false) ?? panic("no quit")
+            let asked = pick.event(asksClose: true) ?? panic("no quit request")
+            assert plain.kind == .quit && asked.kind == .quitRequest
+        } else {
+            assert pick.event(asksClose: false) is null
+        }
+    }
+    let saved = proc.menuPick(plan.ids(for: "file.save")[0]).event(asksClose: false) ?? panic("no menu event")
+    assert saved.kind == .menu && saved.key == "file.save" && saved.text == ""
+    assert proc.menuPick(0).kind == .none && proc.menuPick(60000).kind == .none
+}
+
+test "PLA-003: quit asks exactly when the program takes close requests" {
+    var proc = auditProc()
+    assert !proc.asksClose()
+    proc.setCloseRequests(on: true)
+    assert proc.asksClose()
+}
+
+test "PLA-003: the host runs every standard role, from the bar, a popup and a chord" {
+    let path = "src/kit/platform/windows/host.byn"
+    let run = auditPart(path, from: "void hostRunStandard(", to: "/// Runs pump-level")
+    assert run.contains("WindowsDialogs.showAlert(") && run.contains("Win32Window.enterFullScreen(")
+    assert run.contains("Win32Window.leaveFullScreen(") && run.contains("hostWmSysCommand")
+    let host = Io.readText(path) catch ""
+    assert host.contains("hostDeliverMenu(plan.resolveId(pickedId)")
+    assert auditPart(path, from: "if msg == hostWmCommand {", to: "return 0").contains("hostDeliverMenu(")
+    assert auditPart(path, from: "if msg == hostWmKeyDown ||", to: "// Standalone WM_CHAR").contains("hostDeliverMenu(")
+}
+
+test "PLA-004: a menu chord is the item's with and without a native bar, and other keys stay keys" {
+    let items = auditMenu()
+    for active in [true, false] {
+        var proc = auditProc()
+        proc.setMenuBarItems(items.span, rtl: false, active: active)
+        let save = proc.menuChord("ctrl-s").event(asksClose: false) ?? panic("no menu event")
+        assert save.kind == .menu && save.key == "file.save" && save.text == "ctrl-s"
+        let off = proc.menuChord("ctrl-p").event(asksClose: false) ?? panic("no disabled event")
+        assert off.kind == .menu && off.key == "" && off.text == "ctrl-p"
+        assert proc.menuChord("ctrl-q").command == "quit" && proc.menuChord("f11").command == "full-screen"
+        for key in ["a", "enter", "ctrl-shift-s", "+", "-"] {
+            assert proc.menuChord(key).kind == .none
+        }
+    }
+}
+
+test "LAW-02: check-law counts misnamed tests before it trusts a passed suite" {
+    let before = auditPart("scripts/check-law.sh", from: "declared=", to: "LAWH_TEST_PASSED:-")
+    assert before.contains("[ \"$named\" = \"$declared\" ]")
+}
+
+test "LAW-03: release-check names the Windows UI check it does not run, on both paths" {
+    let text = Io.readText("scripts/release-check.sh") catch ""
+    assert text.contains("skip windows-ui")
+    assert auditCount(text, for: " skipped_windows_ui\n") == 1 && auditCount(text, for: "\nskipped_windows_ui\n") == 1
+}

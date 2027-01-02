@@ -8,6 +8,8 @@
 #       look-check and driver-resize need the real screen (focus, the pointer, captures). An off-screen run
 #       (with-screen.sh --watching) does not start them: it takes the pass a --screen run recorded for this commit, and
 #       fails without one.
+#       windows-ui-check needs a logged-on Windows host and moves its pointer, so it is never run here: the full and
+#       --headless runs print it as a "skip" line, which does not change the exit code.
 # use:  bash scripts/release-check.sh            # all gates
 #       bash scripts/release-check.sh --screen   # only look-check and driver-resize, about 1 min of the owner's screen
 #       bash scripts/release-check.sh --headless # skip the native gates (they then count as not run, exit 3)
@@ -84,6 +86,10 @@ if [[ $mode == --screen ]]; then
   if [[ $failed == 0 && -z $(git status --porcelain) ]]; then git rev-parse HEAD > "$passed"; fi
   exit $failed
 fi
+# The gate this script leaves out, said in the summary so that a pass does not read as covering it.
+skipped_windows_ui() {
+  echo "skip windows-ui (not run by release-check; needs a logged-on Windows host): bash scripts/windows-ui-check.sh"
+}
 cheap_gates() {
   gate l10n bash scripts/l10n-check.sh
   gate look bash scripts/check-look.sh
@@ -141,6 +147,7 @@ fi
 headless_gates
 if [[ $mode == --headless || $(uname) != Darwin ]]; then
   collect_remotes
+  skipped_windows_ui
   echo "skip native gates (ui-check, driver-accept, driver-check, driver-look, look-check, driver-checkbox, driver-ax-audit, driver-resize, fuzz-replay, perf-native)"
   [[ $failed == 0 ]] && exit 3
   exit 1
@@ -151,4 +158,5 @@ else
   bash scripts/with-screen.sh ${LAWH_OFFSCREEN:+--watching} bash scripts/release-check.sh --native-only || failed=1
 fi
 collect_remotes
+skipped_windows_ui
 exit $failed
