@@ -29,7 +29,7 @@ file browser are built on it.
 
 ## Status
 
-The version in this tree is 0.7.0, released 2027-01-02; builds print it and a build id (`--version`).
+The version in this tree is 0.8.0, released 2027-01-02; builds print it and a build id (`--version`).
 
 > [!WARNING]
 > 0.7.0 is a **macOS and Windows developer preview**. The API can change in any 0.x release; Windows support is new
@@ -86,7 +86,7 @@ Add Lawh to your app's `package.byn`:
 ```swift
 Package {
     name: "local/hello",
-    version: "0.7.0",
+    version: "0.8.0",
     edition: 2027,
     kind: .app,
     deps: [Dep { name: "local/lawh", path: "../lawh" }],   // add rev: "v0.7.0" to pin a release

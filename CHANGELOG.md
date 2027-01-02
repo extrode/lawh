@@ -11,6 +11,22 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+## [0.8.0] — 2027-01-02
+
+### Added
+- **Command Palette** (`feat/command-palette`): searchable command palette control with keyboard navigation and shortcut display.
+- **BiDi Input Phase 1** (spec 015): per-paragraph base direction and alignment foundations for text fields and areas.
+- **CSS `transition` property** (`feat/css-transition`): style transition parsing, compilation, and runtime interpolation.
+- **Per-corner `border-radius` tokens** (`feat/dalil-p3-tokens`): individual corner radius support for sheets, palettes, and custom surfaces.
+- **Spell checking** (`NSSpellChecker`): macOS EN+AR spell-check bridge and fake platform backend for headless testing.
+- **`GridColumn` `headerInset`**: leading header inset for Finder-aligned column headers.
+- **Audit & coverage baseline**: full v0.8.0 codebase audit reports with regression tests (`docs/audits/2027-01-02-v080-audit/`) and dynamic 100% coverage baseline & 12-chunk roadmap (`docs/plans/2027-01-02-coverage-baseline-roadmap.md`).
+
+### Fixed
+- **Codebase audit fixes & guards**: API/render/text, style/controls, and laws/platform audit fixes with regression tests (`tests/audit-*.test.byn`).
+- **Windows UIA & spike-shell**: fixed `uia-tree.ps1` window wait and `spike-shell` timeout handling.
+- **Native perf leak metric**: subtracted startup baseline from `native.gallery-leaked-bytes-per-event`.
+
 ## [0.7.0] — 2027-01-02
 
 ### Added
