@@ -1,0 +1,221 @@
+// Regression tests of the v0.8.0 audit: API-01 (a gone handle writes to no slot), RRA-01 (damage joined into one rect
+// takes in whole backdrops) and LTB-01 (each line of a label is its own BiDi paragraph).
+// Mutations these must fail on: either `table.contains` guard of `Ui.setFocusable` and `Ui.attach` removed; `> 0` back
+// to `> 1` after `Damage.normalized` in recorder.byn; `PlatformMeasurer.shape` cutting only at U+2029, cutting at U+2028
+// too, or resolving every line with `options.base`.
+import kit.locale
+import kit.platform
+import kit.ui.control
+import kit.ui.layout
+import kit.ui.node
+import kit.ui.render
+import kit.ui.render.contract
+import kit.ui.shape
+import kit.ui.testkit
+import kit.ui.text
+
+// ---- API-01 ----
+
+test "API-01: setFocusable and attach ignore a node that never was" {
+    var ui = Ui.make(cfSheet(), by: GlyphSource.synthetic())
+    let a = ui.button(Text.verbatim("A"), to: ui.root)
+    for slot in [-1, 5000] {
+        let none = NodeId { slot: i32(slot), generation: 0 }
+        ui.setFocusable(none, to: false)
+        ui.attach(.press, to: none)
+        assert ui.behaviour(none) == .none
+    }
+    assert ui.behaviour(a) == .press
+}
+
+test "API-01: setFocusable on a removed button leaves the button in its slot in tab order" {
+    var ui = Ui.make(cfSheet(), by: GlyphSource.synthetic())
+    let old = ui.button(Text.verbatim("old"), to: ui.root)
+    ui.remove(old)
+    // The slot freed last, the old label's, is taken first.
+    let _ = ui.box("pad", to: ui.root)
+    let heir = ui.button(Text.verbatim("new"), to: ui.root)
+    assert heir.slot == old.slot && heir != old
+    var p = UiTest.fake("", at: 200.0, by: 100.0)
+    ui.setFocusable(old, to: false)
+    assert cfTab(ref ui, to: ref p)
+    assert cfFocused(ui, for: heir)
+}
+
+test "API-01: attach on a removed button changes neither its free slot nor the button that takes it" {
+    var ui = Ui.make(cfSheet(), by: GlyphSource.synthetic())
+    let old = ui.button(Text.verbatim("old"), to: ui.root)
+    ui.remove(old)
+    ui.attach(.press, to: old)
+    assert ui.behaviour(old) == .none
+    // The slot freed last, the old label's, is taken first.
+    let _ = ui.box("pad", to: ui.root)
+    let heir = ui.button(Text.verbatim("new"), to: ui.root)
+    assert heir.slot == old.slot && heir != old
+    ui.attach(.none, to: old)
+    assert ui.behaviour(heir) == .press
+}
+
+// ---- RRA-01 ----
+
+/// Paint of `r` filled with an opaque red.
+PaintInput auditFlat(Rect r, by u8 red) uses alloc {
+    var input = rdmgInput(r, for: false)
+    input.background = Rgba { r: red, g: 10, b: 60, a: 255 }
+    return input
+}
+
+/// Paint of a translucent pane over `r` that blurs what is under it.
+PaintInput auditGlass(Rect r) uses alloc {
+    var input = rdmgInput(r, for: false)
+    input.background = Rgba { r: 250, g: 250, b: 250, a: 100 }
+    input.backdrop = BackdropPrim { rect: r, radius: 0, blur: 4, saturation: 100 }
+    return input
+}
+
+/// Paint of a `w` by `h` window in columns 10 pixels wide, so a blur cut short at any edge shows.
+PaintInput auditStripes(i32 w, by i32 h) uses alloc {
+    var input = rdmgInput(Rect { x: 0, y: 0, w: w, h: h }, for: false)
+    for k in 0..w / 10 {
+        input.rects.append(rdmgPrim(Rect { x: i32(k) * 10, y: 0, w: 10, h: h }, by: k % 2 == 0 ? 0 : 4))
+    }
+    return input
+}
+
+/// Whether every damage rect of `f` takes in the whole of `glass` or none of it.
+bool auditWhole(Frame f, for Rect glass) {
+    for d in f.damage {
+        return false if d.intersects(glass) && !(d.intersection(glass) == glass)
+    }
+    return true
+}
+
+test "RRA-01: two rects that miss a backdrop and join into one that meets it repaint all of it" {
+    let white = Rgba { r: 255, g: 255, b: 255, a: 255 }
+    let glass = Rect { x: 50, y: 20, w: 200, h: 40 }
+    var t = Table.make()
+    var rd = Renderer.make(GlyphSource.synthetic())
+    var check = RdmgCheck.make(260, by: 100)
+    let under = try t.append(.generic, to: t.root)
+    let mover = try t.append(.generic, to: t.root)
+    let pane = try t.append(.generic, to: t.root)
+    try rd.setPaint(ref t, for: under, to: auditStripes(260, by: 100))
+    try rd.setPaint(ref t, for: mover, to: auditFlat(Rect { x: 0, y: 0, w: 10, h: 100 }, by: 200))
+    try rd.setPaint(ref t, for: pane, to: auditGlass(glass))
+    assert check.frame(ref rd, for: ref t)
+    try rd.setPaint(ref t, for: mover, to: auditFlat(Rect { x: 0, y: 90, w: 100, h: 10 }, by: 200))
+    let f = rd.render(ref t, at: 260, by: 100, for: white)
+    assert f.damage.length == 1 && f.damage[0] == Rect { x: 0, y: 0, w: 250, h: 100 }
+    assert check.drawn(f, from: rd.chunks.span)
+}
+
+test "RRA-01: more than 64 raw rects collapsed into one repaint all of a backdrop it meets" {
+    let white = Rgba { r: 255, g: 255, b: 255, a: 255 }
+    let glass = Rect { x: 50, y: 20, w: 200, h: 40 }
+    var t = Table.make()
+    var rd = Renderer.make(GlyphSource.synthetic())
+    var check = RdmgCheck.make(260, by: 100)
+    let under = try t.append(.generic, to: t.root)
+    try rd.setPaint(ref t, for: under, to: auditStripes(260, by: 100))
+    // Dots down the left edge and along the bottom one, none of them under the pane.
+    var dots = List<NodeId>()
+    for _ in 0..70 { dots.append(try t.append(.generic, to: t.root)) }
+    let pane = try t.append(.generic, to: t.root)
+    try rd.setPaint(ref t, for: pane, to: auditGlass(glass))
+    for red in [100, 200] {
+        for k in 0..70 {
+            let at = i32(k / 2) * 2
+            let dot = k % 2 == 0 ? Rect { x: 0, y: at, w: 1, h: 1 } : Rect { x: at, y: 99, w: 1, h: 1 }
+            try rd.setPaint(ref t, for: dots[k], to: auditFlat(dot, by: u8(red)))
+        }
+        let f = rd.render(ref t, at: 260, by: 100, for: white)
+        assert f.damage.length == 1 && auditWhole(f, for: glass)
+        assert check.drawn(f, from: rd.chunks.span)
+    }
+}
+
+/// A random strip beside or under the pane of the test below, standing or lying.
+Rect auditStrip(ref RdmgRng g) {
+    if g.below(2) == 0 {
+        return Rect { x: g.below(40), y: g.below(20), w: 2 + g.below(5), h: 30 + g.below(20) }
+    }
+    return Rect { x: g.below(20), y: 40 + g.below(15), w: 30 + g.below(30), h: 2 + g.below(4) }
+}
+
+test "RRA-01 invariant: no damage rect partly meets a backdrop while strips move beside it" {
+    let white = Rgba { r: 255, g: 255, b: 255, a: 255 }
+    let glass = Rect { x: 30, y: 20, w: 40, h: 16 }
+    var t = Table.make()
+    var rd = Renderer.make(GlyphSource.synthetic())
+    var check = RdmgCheck.make(80, by: 60)
+    let under = try t.append(.generic, to: t.root)
+    let mover = try t.append(.generic, to: t.root)
+    let pane = try t.append(.generic, to: t.root)
+    try rd.setPaint(ref t, for: under, to: auditStripes(80, by: 60))
+    try rd.setPaint(ref t, for: pane, to: auditGlass(glass))
+    var g = RdmgRng { s: 88172645 }
+    for _ in 0..300 {
+        try rd.setPaint(ref t, for: mover, to: auditFlat(auditStrip(ref g), by: 200))
+        let f = rd.render(ref t, at: 80, by: 60, for: white)
+        assert auditWhole(f, for: glass)
+        assert check.drawn(f, from: rd.chunks.span)
+    }
+}
+
+// ---- LTB-01 ----
+
+/// As `separatorPlaced`, with base direction `base`, the first line being line `row`.
+string auditPlaced(string content, as BidiBase base, from i32 row = 0) uses alloc, console, suspend {
+    var p = Platform.fake(List<string>())
+    var m = PlatformMeasurer.make()
+    let h = m.paragraph(content, through: ref p, at: 12.0, by: 20.0, options: TextOptions { base: base })
+    var sb = StrBuf()
+    for r in m.place(h, at: Rect { x: 0, y: 20 * row, w: 100, h: 100 }, as: Rgba { r: 0, g: 0, b: 0, a: 255 }) {
+        for g in r.glyphs {
+            sb.append($"{g.glyph}@{g.x / 64},{g.y / 64} ")
+        }
+    }
+    return sb.finish()
+}
+
+test "LTB-01: a number after an Arabic line reads 5-3 from left to right, whatever ends the line" {
+    // U+0633 (glyph 216) at the right edge, then 5 (53), - (45) and 3 (51) against the same edge.
+    let want = "216@90,16 53@70,36 45@80,36 51@90,36"
+    assert separatorPlaced("\u{633}\n5-3") == want
+    assert separatorPlaced("\u{633}\r5-3") == want
+    assert separatorPlaced("\u{633}\r\n5-3") == want
+    assert separatorPlaced("\u{633}\u{85}5-3") == want
+}
+
+test "LTB-01: U+2028 ends a line but not the BiDi paragraph, so the number still takes the Arabic before it" {
+    assert separatorPlaced("\u{633}\u{2028}5-3") == "216@90,16 51@70,36 45@80,36 53@90,36"
+}
+
+test "LTB-01: the lines of a label keep the first one's base direction; U+2029 starts a new one" {
+    assert separatorPlaced("\u{633}\nab") == "216@90,16 97@80,36 98@90,36"
+    assert separatorPlaced("ab\n\u{633}") == "97@0,16 98@10,16 216@0,36"
+    assert separatorPlaced("\u{633}\nab\u{2029}cd") == "216@90,16 97@80,36 98@90,36 99@0,56 100@10,56"
+    assert separatorPlaced("ab\u{2029}\u{633}\nab") == "97@0,16 98@10,16 216@90,36 97@80,56 98@90,56"
+}
+
+test "LTB-01: the lines and the size of a label with breaks are as before" {
+    var p = Platform.fake(List<string>())
+    var m = PlatformMeasurer.make()
+    let h = m.paragraph("\u{633}\r\n5-3\n\nab", through: ref p, at: 12.0, by: 20.0)
+    assert tortureSpans(m.lines(h, for: 1000.0).span) == "0-2-4:10! 4-7-8:30! 8-8-9:0! 9-11-11:20!"
+    let max = m.measure(h, for: Probe { inline: 0.0, mode: .maxContent })
+    assert max.inline == 30.0 && max.block == 80.0
+}
+
+test "LTB-01 invariant: each line of a label is placed as that line alone in the same base direction" {
+    let lines = ["\u{633}\u{644}", "5-3", "(1) ab", "ab \u{5D0}", "1,2 \u{633}", "+7%"]
+    for base in [BidiBase.ltr, BidiBase.rtl] {
+        for a in lines {
+            for b in lines {
+                let alone = $"{auditPlaced(a, as: base)}{auditPlaced(b, as: base, from: 1)}"
+                assert auditPlaced($"{a}\n{b}", as: base) == alone
+                assert auditPlaced($"{a}\r\n{b}", as: base) == alone
+            }
+        }
+    }
+}
