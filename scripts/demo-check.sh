@@ -35,8 +35,17 @@ fi
 mkdir -p tmp/demo
 trap 'bash scripts/stamp-build.sh --reset' EXIT
 bash scripts/stamp-build.sh
+# Reuse binaries already linked by scripts/build-check.sh when LAWH_REUSE_BUILD=1 (release-check.sh).
+ensure_bin() {
+  local src=$1 bc_name=$2 dest=$3 log=$4
+  if [ "${LAWH_REUSE_BUILD:-}" = 1 ] && [ -x "tmp/build-check/$bc_name" ]; then
+    cp "tmp/build-check/$bc_name" "$dest"
+    return 0
+  fi
+  "$bayan" build "$src" -o "$dest" >"$log" 2>&1 || { cat "$log" >&2; exit 1; }
+}
 bin=tmp/demo/bidi-caret
-"$bayan" build demo/bidi-caret/main.byn -o "$bin" >tmp/demo/build.log 2>&1 || { cat tmp/demo/build.log >&2; exit 1; }
+ensure_bin demo/bidi-caret/main.byn demo-bidi-caret "$bin" tmp/demo/build.log
 
 keys=(cmd-right right cmd-left left)
 for _ in $(seq 20); do keys+=(right); done
@@ -94,7 +103,7 @@ cmp -s tmp/demo/title-sheet.byn src/demos/title/sheet-gen.byn \
 bash scripts/check-raster-imports.sh --module kit.ui.present --allow 'kit\.platform|kit\.locale|kit\.version|kit\.io' >tmp/demo/present-imports.log 2>&1 \
   || { cat tmp/demo/present-imports.log >&2; exit 1; }
 win=tmp/demo/window
-"$bayan" build demo/window/main.byn -o "$win" >tmp/demo/window-build.log 2>&1 || { cat tmp/demo/window-build.log >&2; exit 1; }
+ensure_bin demo/window/main.byn demo-window "$win" tmp/demo/window-build.log
 out=tmp/demo/window.txt
 "$win" --fake-host 900x600,500x600,a > "$out"
 frames=$(grep -c '^present$' "$out" || true)
@@ -116,7 +125,7 @@ echo "demo-check: window demo, a rescale redraws in full (2 frames)"
 # The smallest app (demo/hello/, docs/architecture/010-using-lawh.md), built as an outside app is, through a path
 # dependency: Return in the field and a click on the button each greet what the field holds.
 hello=tmp/demo/hello
-"$bayan" build demo/hello/main.byn -o "$hello" >tmp/demo/hello-build.log 2>&1 || { cat tmp/demo/hello-build.log >&2; exit 1; }
+ensure_bin demo/hello/main.byn demo-hello "$hello" tmp/demo/hello-build.log
 { "$hello" --fake-host tab,end,text:21,text:0a; echo "--"; "$hello" --fake-host click:40x62; } > tmp/demo/hello.txt
 if diff -u testdata/demo/hello.txt tmp/demo/hello.txt; then
   echo "demo-check: hello demo, Return and a click greet, match testdata/demo/hello.txt"
@@ -132,7 +141,7 @@ fi
 script=tab,tab,tab,end,text:21,text:0a,tab,text:20,shift-tab,shift-tab,text:20,up,shift-tab,text:20,tab,tab,text:20,shift-tab,down
 script=$script,shift-tab,shift-tab,shift-tab,shift-tab,text:20
 for ex in api-today api-a api-d; do
-  "$bayan" build "examples/$ex/main.byn" -o "tmp/demo/$ex" >"tmp/demo/$ex-build.log" 2>&1 || { cat "tmp/demo/$ex-build.log" >&2; exit 1; }
+  ensure_bin "examples/$ex/main.byn" "examples-$ex" "tmp/demo/$ex" "tmp/demo/$ex-build.log"
   "tmp/demo/$ex" --fake-host "$script" > "tmp/demo/$ex.txt"
   if diff -u testdata/demo/api-today.txt "tmp/demo/$ex.txt"; then
     echo "demo-check: examples/$ex matches testdata/demo/api-today.txt"
@@ -155,20 +164,17 @@ else
   exit 1
 fi
 # The app code of spec 019 (L1): opens the dialog, picks Add Text, types "b" and presses Return.
-"$bayan" build examples/api-l1/main.byn -o tmp/demo/api-l1 >tmp/demo/api-l1-build.log 2>&1 \
-  || { cat tmp/demo/api-l1-build.log >&2; exit 1; }
+ensure_bin examples/api-l1/main.byn examples-api-l1 tmp/demo/api-l1 tmp/demo/api-l1-build.log
 last=$(tmp/demo/api-l1 --fake-host "tab,text:20,wait:20,shift-tab,text:20,wait:20,text:62,wait:20,text:0a,wait:20" | tail -1)
 [ "$last" = "Renaming 1" ] || { echo "demo-check: examples/api-l1 ended with \"$last\", not \"Renaming 1\"" >&2; exit 1; }
 echo "demo-check: examples/api-l1 renames through its dialog"
 # The settings page of spec 020: finds the options with "hover" in them and turns the switch of the one there is.
-"$bayan" build examples/settings/main.byn -o tmp/demo/settings >tmp/demo/settings-build.log 2>&1 \
-  || { cat tmp/demo/settings-build.log >&2; exit 1; }
+ensure_bin examples/settings/main.byn examples-settings tmp/demo/settings tmp/demo/settings-build.log
 last=$(tmp/demo/settings --fake-host "tab,text:686f766572,wait:20,tab,tab,tab,tab,tab,tab,tab,tab,text:20,wait:20" | tail -1)
 [ "$last" = "Highlight under the pointer: 0" ] || { echo "demo-check: examples/settings ended with \"$last\"" >&2; exit 1; }
 echo "demo-check: examples/settings finds an option and turns its switch"
 # The rename sheet of spec 020: replaces a text in the names, which turns Rename on, and Return renames.
-"$bayan" build examples/rename-sheet/main.byn -o tmp/demo/rename-sheet >tmp/demo/rename-sheet-build.log 2>&1 \
-  || { cat tmp/demo/rename-sheet-build.log >&2; exit 1; }
+ensure_bin examples/rename-sheet/main.byn examples-rename-sheet tmp/demo/rename-sheet tmp/demo/rename-sheet-build.log
 last=$(tmp/demo/rename-sheet --fake-host "tab,text:20,wait:20,text:49,wait:20,tab,text:50,wait:20,text:0a,wait:20" | tail -1)
 [ "$last" = "Renamed 3 files" ] || { echo "demo-check: examples/rename-sheet ended with \"$last\"" >&2; exit 1; }
 echo "demo-check: examples/rename-sheet renames through its sheet"
