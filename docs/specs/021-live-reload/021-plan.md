@@ -118,19 +118,19 @@ it).
 
 App Nap may delay the wake of a window that is fully covered. It is then not seen either.
 
-## The bytes, version 1
+## The bytes, version 2
 
 Little endian. `n×` is a `u32` count, then that many. *name* is a `u32` place in the texts.
 
 | Part | Fields |
 |---|---|
-| Header, 32 bytes | `LAWHLIVE`; `u16` version 1; `u16` 0; `u32` body length; `u64` vocabulary; `u64` FNV-1a of the body |
+| Header, 32 bytes | `LAWHLIVE`; `u16` version 2; `u16` 0; `u32` body length; `u64` vocabulary; `u64` FNV-1a of the body |
 | Body | `u32` save number; `i64` modification time, ns since 1970; `n×` text (`u32` length, UTF-8), the first empty; `u16` sheets; each: *name* of the CSS file, sheet |
 | Sheet | `n×` class *name*; `n×` id *name*; `n×` width (`f64` min, `f64` max); `n×` rule; 9 × (`n×` place), one list per state flag; `n×` (class *name*, `n×` place); `u8` has structural tests |
 | Place | `u32` rule, `u32` step |
 | Rule | `i32` specificity; `i32` order; `u8` target; `u16` steps, `u16` conditions, `u16` declarations; compound; steps (`u8` child, compound); conditions (`u8` kind, `i32` index); declarations (`u16` property, `u8` kind, value) |
 | Compound | `u8` role, 255 for any; `u32` flags; `u32` flags not; `u8` has id; id *name*; part *name*; `n×` class; `n×` class not; `n×` id not; `n×` `u8` role not; `n×` (`u8` kind, `i32` a, `i32` b, `u8` negated) |
-| Value | points, percent, number: `f64`. calc: two. integer, keyword: `i32`. color: 4 bytes. family: *name*. auto: nothing |
+| Value | points, percent, number: `f64`. calc: two. integer, keyword: `i32`. color: 4 bytes, `u8` accent slot (0 for none). family: *name*. auto: nothing |
 
 Any change to this table, or to what a field means, raises the version. The kit's look is 148,620 bytes. There is no
 JSON: it would be larger, need number text that comes back to the bit, and need the same checks.
