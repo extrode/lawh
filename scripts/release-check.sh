@@ -106,7 +106,7 @@ headless_gates() {
   gate test "$bayan" test --jobs "${LAWH_TEST_JOBS:-4}" && tested=1
   gate goldens bash scripts/check-goldens.sh
   # Before the gates that build some of the same programs again: they then find them in the cache.
-  gate build bash scripts/build-check.sh && built=1
+  gate build bash scripts/build-check.sh --full-link && built=1
   gate panics bash scripts/check-panics.sh
   gate demo env LAWH_REUSE_BUILD=$built bash scripts/demo-check.sh
   gate perf env BAYAN="$bayan" bash scripts/perf-check.sh --headless

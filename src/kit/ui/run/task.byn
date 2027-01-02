@@ -5,7 +5,9 @@ import kit.platform
 
 /// What `start` does while a job runs.
 public enum TaskPolicy {
-    /// Cancel the running jobs, then launch; results of older generations are dropped.
+    /// Cancel the running jobs, then launch; results of older generations are dropped. A critical job (`Task.bind`) is
+    /// never cancelled by it: the input waits for that one as with `queue`, and a newer start replaces a waiting input
+    /// that is not critical itself.
     replace
     /// Refuse: `start` returns false.
     drop
@@ -79,6 +81,8 @@ struct RunningJob {
     CancelSource cancel
     /// The job runs to its end after a cancel and `takeCancelled` hands out its result, marked cancelled.
     bool deliver
+    /// A `replace` start leaves it running.
+    bool critical
     /// Shared with the scopes the job is registered with (`TaskScope`): running, cancelled by a scope, or taken.
     Arc<Atomic<i64>> state
 }
@@ -99,6 +103,8 @@ public struct Task<I, O> {
     public i64 generation = 0
     List<RunningJob> running
     List<I> waiting
+    /// Whether each of `waiting` was started as a critical job.
+    List<bool> waitingCritical = List<bool>()
     Sender<TaskJob<I>> jobs
     Arc<Atomic<i64>> count
     i64 taken = 0
@@ -141,7 +147,8 @@ public struct Task<I, O> {
     }
 
     /// Registers every job launched from now on with `scope` and the scopes around it: closing one cancels the job,
-    /// unless it is `critical`, which holds the scope (`TaskScope.holding`) until `take` gets its result.
+    /// unless it is `critical`, which holds the scope (`TaskScope.holding`) until `take` gets its result. Whether an
+    /// input that waits is critical was settled when it was started.
     public void bind(ref this, to ref TaskScope scope, bool critical) uses alloc {
         books.clear()
         for b in scope.books {
@@ -160,20 +167,34 @@ public struct Task<I, O> {
         if policy == .drop && running.length > 0 {
             return false
         }
-        if policy == .queue && running.length > 0 {
-            waiting.append(move input)
-            return true
-        }
         if policy == .replace {
             for r in running {
-                r.cancel.cancel()
+                r.cancel.cancel() unless r.critical
+            }
+            // Every start replaces the ordinary input before it, so only the last can be one.
+            if waiting.length > 0 && !waitingCritical[waiting.length - 1] {
+                let _ = waiting.removeLast()
+                let _ = waitingCritical.removeLast()
             }
         }
-        return launch(move input)
+        if (policy == .queue && running.length > 0) || (policy == .replace && (runsCritical() || waiting.length > 0)) {
+            waiting.append(move input)
+            waitingCritical.append(critical)
+            return true
+        }
+        return launch(move input, critical: critical)
+    }
+
+    /// Whether a critical job runs that was not cancelled by name (`cancel`, `cancelJob`).
+    bool runsCritical() {
+        for r in running {
+            return true if r.critical && !r.cancel.isCanceled
+        }
+        return false
     }
 
     /// Whether the job was sent: false after `stop`.
-    bool launch(ref this, move I input) uses alloc, suspend {
+    bool launch(ref this, move I input, bool critical) uses alloc, suspend {
         generation += 1
         var src = CancelSource()
         var state = Arc(Atomic(jobRunning))
@@ -182,7 +203,7 @@ public struct Task<I, O> {
             state.value.store(jobCancelled)
             src.cancel()
         }
-        running.append(RunningJob { generation: generation, cancel: src.share(), deliver: deliverCancelled, state: state.share() })
+        running.append(RunningJob { generation: generation, cancel: src.share(), deliver: deliverCancelled, critical: critical, state: state.share() })
         seenVersion = cell.version.value.load()
         // A job the executor never takes gives no result: it counts as taken, so no scope holds for it, and it is not
         // running, so the status stays as it was.
@@ -211,6 +232,7 @@ public struct Task<I, O> {
             r.cancel.cancel()
         }
         waiting.clear()
+        waitingCritical.clear()
         cancelledThrough = generation
     }
 
@@ -247,12 +269,14 @@ public struct Task<I, O> {
             var byScope = false
             var deliver = false
             var flagged = false
+            var spared = false
             var state = Arc(Atomic(jobTaken))
             while i < running.length {
                 if running[i].generation == d.generation {
                     byScope = running[i].state.value.load() == jobCancelled
                     deliver = running[i].deliver
                     flagged = running[i].cancel.isCanceled
+                    spared = running[i].critical
                     state = running[i].state.share()
                     running.remove(from: i, until: i + 1)
                 } else {
@@ -281,13 +305,14 @@ public struct Task<I, O> {
                 dropped += 1
                 continue
             }
-            if policy == .replace && d.generation < generation {
+            if policy == .replace && !spared && d.generation < generation {
                 dropped += 1
                 continue
             }
             finished.append(move d)
         }
-        if policy == .queue && running.length == 0 && waiting.length > 0 {
+        let free = (policy == .queue && running.length == 0) || (policy == .replace && !runsCritical())
+        if free && waiting.length > 0 {
             // `waiting` is first in, first out; List has no removeFirst, so turn it over, take the last, turn it back.
             var turned = List<I>()
             while waiting.length > 0 {
@@ -297,7 +322,9 @@ public struct Task<I, O> {
             while turned.length > 0 {
                 waiting.append(turned.removeLast())
             }
-            let _ = launch(move next)
+            let urgent = waitingCritical[0]
+            waitingCritical.remove(at: 0)
+            let _ = launch(move next, critical: urgent)
         }
         if running.length > 0 {
             status = .running
