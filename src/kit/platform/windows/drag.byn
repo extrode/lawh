@@ -503,10 +503,10 @@ comptime if Target.os is .windows {
         (c_void*, DragGuid*, i64*) -> i32                     query
         (c_void*) -> u32                                      addRef
         (c_void*) -> u32                                      release
-        (c_void*, c_void*?, u32, DragPoint, u32*) -> i32      dragEnter
-        (c_void*, u32, DragPoint, u32*) -> i32                dragOver
-        (c_void*) -> i32                                      dragLeave
-        (c_void*, c_void*?, u32, DragPoint, u32*) -> i32      drop
+        (c_void*, c_void*?, u32, DragPoint, u32*) -> i32 uses alloc dragEnter
+        (c_void*, u32, DragPoint, u32*) -> i32 uses alloc     dragOver
+        (c_void*) -> i32 uses alloc                           dragLeave
+        (c_void*, c_void*?, u32, DragPoint, u32*) -> i32 uses alloc drop
     }
 
     /// `IDropSource` vtable (oleidl.h, 5 slots).
@@ -977,20 +977,59 @@ u32 winDropRelease(c_void* self) {
     }
 }
 
-@exportC("lawh_win_drop_enter")
-i32 winDropEnter(c_void* self, c_void*? data, u32 keyState, DragPoint pt, u32* effect) {
+/// Queues a drag event for the window of drop target `self` and gives the program its turn, so `acceptDrag` has run
+/// before the callback answers (R40). `pt` is in screen pixels.
+void sendDropEvent(i64 selfAddr, as EventKind kind, at DragPoint pt, from u32 allowed, through u32 keyState) uses alloc {
     comptime if Target.os is .windows {
-        let _ = data
-        unsafe because "self is a DropTargetBlock*; effect points to one DWORD" {
-            let block = bitcast<DropTargetBlock*>(self)
+        unsafe because "selfAddr is a DropTargetBlock* the caller holds a reference to; owner is its live WindowBlock" {
+            let block = bitcast<DropTargetBlock*>(selfAddr)
+            let procKey = hostProcKeyOf(block.value.window)
+            return if procKey == 0
             var client = [pt]
-            if block.value.window != 0 {
-                let _ = dragScreenToClient(bitcast<c_void*>(block.value.window), client.mutableSpan().pointer)
-            }
+            let _ = dragScreenToClient(bitcast<c_void*>(block.value.window), client.mutableSpan().pointer)
+            let x = client[0].x
+            let y = client[0].y
+            let PlatformEvent? none = null
+            let event = Callbacks.call(
+                bitcast<PermanentKey<IWindowsHostProc>>(procKey),
+                else: none,
+                p => p.dragEvent(kind, at: x, by: y, from: allowed, through: keyState),
+            )
+            WindowsPump.handleMessage(block.value.owner, as: 0, by: event, needsAnswer: true)
+        }
+    }
+}
+
+@exportC("lawh_win_drop_enter")
+i32 winDropEnter(c_void* self, c_void*? data, u32 keyState, DragPoint pt, u32* effect) uses alloc {
+    comptime if Target.os is .windows {
+        unsafe because "self is a DropTargetBlock*, referenced across the program's turn; effect points to one DWORD" {
+            let block = bitcast<DropTargetBlock*>(self)
+            let _ = winDropAddRef(self)
             let allowed = effect.value
+            block.value.accepted = -1
             block.value.lastAllowed = allowed
             block.value.lastKeyState = keyState
+            // R40: the files are read here only; every later event of this drag has the same ones.
+            var files = ""
+            var payload = ""
+            if let object = data {
+                let source = bitcast<i64>(object)
+                files = joinDropPaths(dataObjectReadFiles(source))
+                let format = block.value.payloadFormat
+                if format != 0 && format <= 0xFFFF {
+                    payload = dataObjectReadPayload(source, for: u16(format)) ?? ""
+                }
+            }
+            let procKey = hostProcKeyOf(block.value.window)
+            if procKey != 0 {
+                let paths = files
+                let inner = payload
+                Callbacks.call(bitcast<PermanentKey<IWindowsHostProc>>(procKey), p => p.enterDrag(paths, as: inner))
+            }
+            sendDropEvent(bitcast<i64>(self), as: .dragEnter, at: pt, from: allowed, through: keyState)
             effect.value = resolveDropEffect(block.value.accepted, for: allowed, by: keyState, at: true)
+            let _ = winDropRelease(self)
             return hrOk
         }
     } else {
@@ -1004,18 +1043,17 @@ i32 winDropEnter(c_void* self, c_void*? data, u32 keyState, DragPoint pt, u32* e
 }
 
 @exportC("lawh_win_drop_over")
-i32 winDropOver(c_void* self, u32 keyState, DragPoint pt, u32* effect) {
+i32 winDropOver(c_void* self, u32 keyState, DragPoint pt, u32* effect) uses alloc {
     comptime if Target.os is .windows {
-        unsafe because "self is a DropTargetBlock*; effect points to one DWORD" {
+        unsafe because "self is a DropTargetBlock*, referenced across the program's turn; effect points to one DWORD" {
             let block = bitcast<DropTargetBlock*>(self)
-            var client = [pt]
-            if block.value.window != 0 {
-                let _ = dragScreenToClient(bitcast<c_void*>(block.value.window), client.mutableSpan().pointer)
-            }
+            let _ = winDropAddRef(self)
             let allowed = effect.value
             block.value.lastAllowed = allowed
             block.value.lastKeyState = keyState
+            sendDropEvent(bitcast<i64>(self), as: .dragOver, at: pt, from: allowed, through: keyState)
             effect.value = resolveDropEffect(block.value.accepted, for: allowed, by: keyState, at: true)
+            let _ = winDropRelease(self)
             return hrOk
         }
     } else {
@@ -1028,13 +1066,16 @@ i32 winDropOver(c_void* self, u32 keyState, DragPoint pt, u32* effect) {
 }
 
 @exportC("lawh_win_drop_leave")
-i32 winDropLeave(c_void* self) {
+i32 winDropLeave(c_void* self) uses alloc {
     comptime if Target.os is .windows {
-        unsafe because "self is a DropTargetBlock*" {
+        unsafe because "self is a DropTargetBlock*, referenced across the program's turn" {
             let block = bitcast<DropTargetBlock*>(self)
+            let _ = winDropAddRef(self)
+            sendDropEvent(bitcast<i64>(self), as: .dragExit, at: DragPoint { x: 0, y: 0 }, from: dropEffectNone, through: 0)
             block.value.accepted = -1
             block.value.lastAllowed = dropEffectNone
             block.value.lastKeyState = 0
+            let _ = winDropRelease(self)
             return hrOk
         }
     } else {
@@ -1044,21 +1085,21 @@ i32 winDropLeave(c_void* self) {
 }
 
 @exportC("lawh_win_drop_perform")
-i32 winDropPerform(c_void* self, c_void*? data, u32 keyState, DragPoint pt, u32* effect) {
+i32 winDropPerform(c_void* self, c_void*? data, u32 keyState, DragPoint pt, u32* effect) uses alloc {
     comptime if Target.os is .windows {
         let _ = data
-        unsafe because "self is a DropTargetBlock*; effect points to one DWORD" {
+        unsafe because "self is a DropTargetBlock*, referenced across the program's turn; effect points to one DWORD" {
             let block = bitcast<DropTargetBlock*>(self)
-            var client = [pt]
-            if block.value.window != 0 {
-                let _ = dragScreenToClient(bitcast<c_void*>(block.value.window), client.mutableSpan().pointer)
-            }
+            let _ = winDropAddRef(self)
             let allowed = effect.value
+            // The program acts on the answer it last gave, so the source is told that one.
             let chosen = resolveDropEffect(block.value.accepted, for: allowed, by: keyState, at: true)
+            sendDropEvent(bitcast<i64>(self), as: chosen == dropEffectNone ? .dragExit : .drop, at: pt, from: allowed, through: keyState)
             effect.value = chosen
             block.value.accepted = -1
             block.value.lastAllowed = dropEffectNone
             block.value.lastKeyState = 0
+            let _ = winDropRelease(self)
             return hrOk
         }
     } else {
