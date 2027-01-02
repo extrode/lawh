@@ -11,6 +11,28 @@ sections that apply; drop the empty ones rather than leaving them blank.
 
 ## [Unreleased]
 
+Draft for v0.9.0.
+
+### Added
+- **UI accessibility test matrix**: research on contrast, accessibility and usability checks (`docs/research/2027-01-02-ui-a11y-usability-test-matrix.md`).
+- **Headless contrast, accessibility and usability test gates**: `tests/ui-contrast-matrix.test.byn` and `tests/usability-matrix.test.byn`.
+- **Coverage & fault-injection tests**: `kit.io` save tests, driver fault-path tests (`tests/driver-faults.test.byn`), and CSS value / XLIFF error-path tests (`tests/css-values-errors.test.byn`, `tests/l10n-xliff-errors.test.byn`).
+- **v0.9.0 codebase audit**: three reports, 47 new findings (`docs/audits/2027-01-02-v090-audit/`).
+
+### Changed
+- **Contrast check**: `scripts/contrast-check.mjs` also audits see-through focus rings and live accents.
+- **Release pipeline**: faster `build-check.sh`, `demo-check.sh` reuses its binaries, and `release-check.sh` links every program (`PDS-01`).
+- **Critical jobs** (`API-02`, `CIR-02`): a `.replace` start waits for a running critical job instead of canceling it.
+- **Flex overflow** (`LTB-20`): overflowing `space-around` and `space-evenly` start at the start edge.
+
+### Fixed
+- **UI contrast**: control colour tokens, focus rings and high-contrast accents across light, dark and high-contrast themes.
+- **Accent contrast** (`SCL-002`, `N-01`): text on hovered and pressed accent fills keeps WCAG AA contrast; the default macOS blue keeps black text.
+- **Saving on Windows** (`CIR-01`): a failed replace that lost the target keeps the temp file, which may be the only copy.
+- **Cut and quit** (`CIR-03`, `CIR-04`): cut keeps the text when the clipboard refuses it, and a quit asked after a close is answered.
+- **Date fields and locale** (`N-02`, `N-03`, `N-06`): assistive apps read the segment being edited, arguments cannot break out of their BiDi isolate, and decimals take the plural form of the digits shown.
+- **Windows menus** (`PDS-02`): a menu bar set again with only enabled or ticked states changed is rebuilt, so its shortcuts follow.
+
 ## [0.8.0] — 2027-01-02
 
 ### Added
