@@ -1,4 +1,5 @@
-// Sibling tests of kit.io, over its private names: the temp is close-on-exec (spec 013 T8); long paths on Windows.
+// Sibling tests of kit.io, over its private names: the temp is close-on-exec (spec 013 T8), the libc steps, text for C
+// and Win32; long paths on Windows.
 
 comptime if Target.os is not .windows {
     test "S12 the temp is opened close-on-exec" {
@@ -10,6 +11,156 @@ comptime if Target.os is not .windows {
         assert (fdFlags(made.fd) & 1) == 1
         discard(made.path, by: made.fd)
     }
+
+    /// The directory tmp/io-save/<name>, made when it is missing.
+    string stepDir(string name) uses alloc, fs {
+        let dir = $"tmp/io-save/{name}"
+        for d in ["tmp", "tmp/io-save", dir] {
+            Io.createDirectory(d) catch {}
+        }
+        return dir
+    }
+
+    test "S29 discard closes the descriptor and removes the file" {
+        let made = createTemp(stepDir("s29"), for: "doc.txt")
+        assert made.fd >= 0
+        assert statMode(made.path, by: false) == 33152
+        discard(made.path, by: made.fd)
+        assert fdFlags(made.fd) == -1
+        assert lastError() == 9
+        assert statMode(made.path, by: false) == -1
+        assert lastError() == 2
+    }
+
+    test "S29 createTemp in a missing directory gives no descriptor" {
+        let dir = stepDir("s29")
+        assert createTemp($"{dir}/missing", for: "doc.txt").fd == -1
+    }
+
+    test "S30 no way out of a save, and no newTemp, leaves a descriptor open" {
+        let dir = stepDir("s30")
+        Io.createDirectory($"{dir}/folder") catch {}
+        // The lowest free descriptor: the same one again when everything opened between was closed.
+        let before = createTemp(dir, for: "probe")
+        discard(before.path, by: before.fd)
+        assert save(to: $"{dir}/doc.txt", from: "new".bytes, for: null).outcome == .saved
+        let source = CancelSource()
+        source.cancel()
+        assert save(to: $"{dir}/doc.txt", from: "newer".bytes, for: source.share()).outcome == .cancelled
+        assert save(to: $"{dir}/folder", from: "new".bytes, for: null).error == "rename"
+        let made = newTemp(dir, for: "doc.txt") ?? panic("no temp")
+        let after = createTemp(dir, for: "probe")
+        discard(after.path, by: after.fd)
+        Io.remove(made) catch {}
+        assert before.fd >= 0
+        assert after.fd == before.fd
+    }
+
+    test "S31 modeOf: every permission bit without the file type, 0o644 for a missing file" {
+        let dir = stepDir("s31")
+        let made = createTemp(dir, for: "doc.txt")
+        unsafe because "fd is the temp's own descriptor" {
+            // 0o4755.
+            assert i64(fchmod(c_int(made.fd), c_ushort(2541))) == 0
+        }
+        let whole = statMode(made.path, by: true)
+        let bits = modeOf(made.path)
+        discard(made.path, by: made.fd)
+        assert whole == 35309
+        assert bits == 2541
+        assert modeOf(made.path) == 420
+        assert (statMode(dir, by: false) & typeMask) == 16384
+    }
+
+    test "S32 resolved: an absolute path without dots, null for a missing file" {
+        let root = resolved("/") ?? panic("no root")
+        assert root.length == 1
+        assert root[0] == 47
+        let dir = stepDir("s32")
+        let straight = resolved(dir) ?? panic("no directory")
+        let around = resolved($"{dir}/../s32/.") ?? panic("no directory")
+        let text = Utf8.tryDecode(straight) ?? ""
+        assert text.startsWith("/")
+        assert text.endsWith("/tmp/io-save/s32")
+        assert (Utf8.tryDecode(around) ?? "") == text
+        assert resolved($"{dir}/missing") is null
+    }
+}
+
+comptime if Target.os is .macos {
+    /// How flushing `path`, opened for reading, ends.
+    Flushed flushed(string path) uses alloc, fs {
+        let p = cBytes(path)
+        var how = Flushed.failed
+        unsafe because "p is live for the call; the descriptor is closed here" {
+            let fd = openNoCreate(p[0..].pointer, c_int(0))
+            assert i64(fd) >= 0
+            how = flush(fd)
+            let _ = close(fd)
+        }
+        return how
+    }
+
+    test "S33 flush: fsync where F_FULLFSYNC is not supported, failed on any other error" {
+        // devfs answers ENOTSUP for its root, and ENODEV for /dev/null, whose fsync would succeed.
+        assert flushed("/dev") == .plain
+        assert flushed("/dev/null") == .failed
+        let i32 none = -1
+        assert flush(c_int(none)) == .failed
+        let dir = stepDir("s33")
+        if volumeName(at: dir) == "apfs" {
+            assert flushed(dir) == .full
+        }
+    }
+}
+
+test "S34 cBytes: the UTF-8 bytes and one zero" {
+    let empty = cBytes("")
+    assert empty.length == 1
+    assert empty[0] == 0
+    let two = cBytes("a\u{E9}")
+    assert two.length == 4
+    assert two[0] == 0x61
+    assert two[1] == 0xC3
+    assert two[2] == 0xA9
+    assert two[3] == 0
+}
+
+test "S34 isSeparator: a slash everywhere, a backslash only on Windows" {
+    assert isSeparator(47)
+    assert !isSeparator(46)
+    assert !isSeparator(48)
+    comptime if Target.os is .windows {
+        assert isSeparator(92)
+    } else {
+        assert !isSeparator(92)
+    }
+}
+
+test "S35 winText: UTF-16 with a zero, and surrogate pairs from U+10000" {
+    let empty = winText("")
+    assert empty.length == 1
+    assert empty[0] == 0
+    let units = winText("a\u{FFFD}\u{10000}\u{1D11E}\u{10FFFF}")
+    assert units.length == 9
+    assert units[0] == 0x61
+    assert units[1] == 0xFFFD
+    assert units[2] == 0xD800
+    assert units[3] == 0xDC00
+    assert units[4] == 0xD834
+    assert units[5] == 0xDD1E
+    assert units[6] == 0xDBFF
+    assert units[7] == 0xDFFF
+    assert units[8] == 0
+}
+
+test "S35 widePath: a short path as it is" {
+    let wide = widePath("a/b")
+    assert wide.length == 4
+    assert wide[0] == 0x61
+    assert wide[1] == 47
+    assert wide[2] == 0x62
+    assert wide[3] == 0
 }
 
 comptime if Target.os is .windows {
