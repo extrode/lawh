@@ -16,17 +16,17 @@ L5 (images under a line). Nothing on Windows is built until you answer W1.
 
 ## Questions
 ### W1. Start Windows slices now, or wait for 0.7?
-- [ ] Start slices 1–5 now; promise Windows only at 0.7 (recommended)
+- [x] Start slices 1–5 now; promise Windows only at 0.7 (recommended)
 - [ ] Wait
 Meanwhile: nothing built. Note:
 
 ### W2. Which `wlt1` session may run unattended? (slice 1 needs it signed in and unlocked)
-- [ ] `agent`, signed in at the screen (recommended)
+- [x] `agent`, signed in at the screen (recommended)
 - [ ] None yet
 Meanwhile: no on-screen Windows runs. Note:
 
 ### W3. Ask Bayān for a date on Windows worker threads?
-- [ ] Yes, for the release after 0.5.9; if it slips, 0.7 is a preview for apps without background tasks (recommended)
+- [x] Yes, for the release after 0.5.9; if it slips, 0.7 is a preview for apps without background tasks (recommended)
 - [ ] No
 Meanwhile: not asked. Note:
 
@@ -36,6 +36,6 @@ Meanwhile: not asked. Note:
 Meanwhile: stays proposed. Note:
 
 ### W5. Add Japanese, Pinyin and Korean input for `agent` on `wlt1` (needed before slice 5)?
-- [ ] Yes (recommended)
+- [x] Yes (recommended)
 - [ ] No
 Meanwhile: not added. Note:

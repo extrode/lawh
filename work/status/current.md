@@ -1,22 +1,26 @@
-# Current state (2026-12-29)
+# Current state (2027-01-02)
 
 ## Goal
-Ship **Lawh `v0.5.0`** to `origin` (`github.com/extrode/lawh`) from `release/0.5.0`, then pop the owner's stashed `work/digest/*.md` edits back onto `dev`.
-
-## Landed on `dev`
-- Spec 024 S1 (`1b1d03b1`): live `NSColor.controlAccentColor` RGB + WCAG AA `AccentPalette`.
-- Spec 024 S2 (`b3b995de`): demand-driven `AnimClock`, switch/segment/sheet/scrollbar animations, `prefers-reduced-motion`.
-- Spec 024 S3 (`ed387a5`): borderless child `NSWindow` popovers (`LawhOffscreenWindow` under `LAWH_OFFSCREEN=1`).
-- Spec 024 S4 (`9806770`): macOS 26 chrome polish (`:window-inactive`, destructive red `#C42B2B`/`#FF383C`, opt-in sidebar material).
-- Spec 024 S5 (`3f40e91`): AppKit parity twin (`popup-size` 112/112, `button-press` 88/88, 0 bounds errors, refreshed goldens).
-- Release-gate fixes (`ab144e1`, `508b177`): `RuleIndex` `@media` bitmask + matcher-run dedup (Windows gallery 18/18 pass), `linux-check.sh --jobs 1`, deterministic `NativeHost.settings()` for driven/`--driver`/snapshot hosts, `paintExtent` glyph sidebearing pad, refreshed native goldens, Windows `comptime` guard on `tests/run-task.test.byn:598`.
+`v0.9.0` kickoff: clean uncommitted state, run full `v0.9.0` codebase audit, drive coverage + mutation testing (`src/kit/io` first), and prepare `v0.9.0` scope.
 
 ## State
-- Branch `release/0.5.0` cut off `dev`; `CHANGELOG.md`, `package.byn`, and `README.md` updated for `0.5.0`.
-- Owner's 3 `work/digest/*.md` edits safely stashed in `git stash@{0}` (`owner work/digest edits before v0.5.0 release`).
+- **Shipped:** `v0.8.0` tagged on `main` (`736120a2`) and published on GitHub (`extrode/lawh`, 4 artifacts).
+- **Branch:** `dev` at `08e91daf` (pushed to `origin/dev`), including post-v0.8.0 chores `chore/speedup-release-build` (`7c552960`) and `chore/adopt-bayan-board` (`f09d5708`).
+- **Coverage baseline (`754091c5`, Bayān `v0.5.8` macOS arm64):** `src/kit/` production `85.80%` lines, `77.34%` branches, `19.41%` error paths (`docs/plans/2027-01-02-coverage-baseline-roadmap.md`).
+- **Audit (`v0.8.0`):** `12/14` P1 + `8` P2 fixed and guarded; `3` owner-decision items held (`API-02`, `SCL-002`, `LTB-20`) in `docs/audits/2027-01-02-v080-audit/README.md`.
 
 ## Next
-1. Run off-screen `scripts/release/preflight.sh 0.5.0` under `with-screen.sh --watching`.
-2. Ping owner for ~1 min unlocked screen -> run `bash scripts/with-screen.sh bash scripts/release-check.sh --screen`.
-3. Run `bash scripts/release/ship.sh 0.5.0 --execute`, verify `gh release view v0.5.0 -R extrode/lawh`, then `git stash pop` on `dev`.
-4. After release: Windows slice 1 spike on `wlt1` (`agent`).
+1. Run `v0.9.0` 3-worker full audit into `docs/audits/2027-01-02-v090-audit/`.
+2. Raise `src/kit/io` (`44.30%` lines / `35.61%` branches) coverage + run mutation testing (`test/cov-io-and-mutation`).
+3. Resolve `v0.9.0` scope: owner decisions (`API-02`, `SCL-002`, `LTB-20`), `@nightly` fuzz fixes (`control-fuzz` seed 190, `view-fuzz` seed 100), Bayān `v0.5.11`/`v0.6.2` pin bump, and coverage ratchet.
+
+## Key files
+- `docs/plans/2027-01-02-coverage-baseline-roadmap.md`
+- `docs/audits/2027-01-02-v080-audit/README.md`
+- `work/tasklist.md`, `work/todo.md`
+
+## Traps
+- **Pinned Bayān `0.5.8`:** `tmp/bayan/bayan-0.5.8-macos-arm64/bayan` (system `bayan` is `0.5.10`).
+- Never run two `bayan` processes concurrently; set `BAYAN_CACHE_MAX_MB=8192 BAYAN_CC_TIMEOUT_S=1800`.
+- Never use `--mode debug` for `bayan test`; use default `safe` mode (`--jobs 4`).
+- Never push to `boomerang`; only `origin`. Never delete git branches.
