@@ -98,7 +98,7 @@ cheap_gates() {
   gate structure bash -c 'deno run -A "$HOME/.claude/tools/structure-audit.js" 2>&1 | tee /dev/stderr | grep -q " 0 error(s)"'
 }
 headless_gates() {
-  local tested=0
+  local tested=0 built=0
   remote linux
   remote windows
   cheap_gates
@@ -106,9 +106,9 @@ headless_gates() {
   gate test "$bayan" test --jobs "${LAWH_TEST_JOBS:-4}" && tested=1
   gate goldens bash scripts/check-goldens.sh
   # Before the gates that build some of the same programs again: they then find them in the cache.
-  gate build bash scripts/build-check.sh
+  gate build bash scripts/build-check.sh && built=1
   gate panics bash scripts/check-panics.sh
-  gate demo bash scripts/demo-check.sh
+  gate demo env LAWH_REUSE_BUILD=$built bash scripts/demo-check.sh
   gate perf env BAYAN="$bayan" bash scripts/perf-check.sh --headless
   # The laws' tests are part of the suite: when it passed above, check-law.sh does not run them again.
   gate laws env LAWH_TEST_PASSED=$tested deno run -A "$HOME/.claude/tools/laws-check.js" --run

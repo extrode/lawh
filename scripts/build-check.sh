@@ -3,13 +3,15 @@
 #       and docs/guide/ (scripts/guide-check.sh) into tmp/build-check/, JOBS (default 3) at a time.
 #       Prints "ok <path>" or "FAIL <path>" with its first 5 error lines, in a fixed order. Exit 0 when all build, 1 otherwise.
 #       --core builds only the targets in `core` below, for this host: a quick check while coding, not a release pass.
-# use:  [JOBS=3] bash scripts/build-check.sh [--core]
+#       --full-link builds (links) every target, including non-executed proofs, prototypes, and bench tools that
+#       default mode verifies with `bayan check`.
+# use:  [JOBS=3] bash scripts/build-check.sh [--core|--full-link]
 set -uo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-all}
 case $mode in
-  all|--core) ;;
-  *) echo "usage: build-check.sh [--core]" >&2; exit 2 ;;
+  all|--core|--full-link) ;;
+  *) echo "usage: build-check.sh [--core|--full-link]" >&2; exit 2 ;;
 esac
 core="demo/gallery/main.byn demo/hello/main.byn demo/editor/main.byn demo/grid-edit/main.byn driver/main.byn tools/budget/main.byn"
 bayan=${BAYAN:-}
@@ -39,10 +41,25 @@ build_one() {
     echo 1 >"$out/logs/$id.rc"
   fi
 }
+# check_one <n> <label> <src>: fast semantic check (`bayan check`) without C codegen/link.
+check_one() {
+  local id=$1 label=$2 src=$3 log
+  if log=$("$bayan" check "$src" 2>&1); then
+    echo "ok $label (check)" >"$out/logs/$id.out"
+    echo 0 >"$out/logs/$id.rc"
+  else
+    { echo "FAIL $label (check)"; echo "$log" | grep -m5 '^error' | sed 's/^/  /'; } >"$out/logs/$id.out"
+    echo 1 >"$out/logs/$id.rc"
+  fi
+}
 # Starts a job in the background, holding at most $jobs running.
 spawn() {
   while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n 2>/dev/null || sleep 0.2; done
   build_one "$@" &
+}
+spawn_check() {
+  while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n 2>/dev/null || sleep 0.2; done
+  check_one "$@" &
 }
 files=$core
 [ "$mode" = --core ] || files=$(git ls-files '*main.byn' | grep -Ev '^(tests|docs/guide)/')
@@ -58,6 +75,16 @@ for f in $files; do
     parts="tests/look-scenes.test.byn $f"
     { echo '#!/usr/bin/env bayan'; grep -h '^import ' $parts | sort -u; grep -hv '^import ' $parts; } >"$stage/gen.byn"
     src=$stage/gen.byn
+  fi
+  # Non-executed proofs, prototypes, and bench tools only need `bayan check` unless --full-link is requested.
+  if [ "$mode" = all ]; then
+    case $f in
+      examples/proof-*|prototypes/*|tools/alloc-count/*|tools/controls-bench/*|tools/gridbench/*|tools/gridcols/*)
+        n=$((n + 1))
+        spawn_check $n "$f" "$src"
+        continue
+        ;;
+    esac
   fi
   # The Windows spikes (spec 022) are all `comptime if Target.os is .windows`: they build for Windows only.
   target=
