@@ -5,16 +5,34 @@ description: The coordination board shared with Bayān, Midad and Dalil. Use bef
 
 # Coordination board
 
-`~/Developer/ikhbat.org/coordination.md`. Never read the whole file. List the `Key:` legend and the open and taken
-asks to Lawh:
+Use the `bayan-board` CLI (`~/.local/bin/bayan-board`) instead of reading or editing
+`~/Developer/ikhbat.org/coordination.md` by hand. Never read the whole board file.
 
-```bash
-awk '/^## /{d=/Done/} /^- /{p=!d&&/→[^:]*lawh/} /^Key:/ || p&&/^(- |  )/' ~/Developer/ikhbat.org/coordination.md
-```
+## Common commands
 
-Before chasing or adding an ask of Lawh's own, list those too: swap `/→[^:]*lawh/` for `/lawh →/`.
+- **List active asks for Lawh (open + taken):**
+  ```bash
+  bayan-board list --to lawh --section active
+  ```
+- **List asks from Lawh:**
+  ```bash
+  bayan-board list --from lawh --section active
+  ```
+- **Add a new ask:**
+  ```bash
+  bayan-board add --from lawh --to <repo> --what "<what>" --why "<why>" --priority <NB|blocking|FYI>
+  ```
+- **Claim or finish an ask to Lawh:**
+  ```bash
+  bayan-board move --match "<substring>" --to <taken|done> --note "<branch/merge>"
+  ```
+- **Archive finished lines or search history (`coordination-done.md`):**
+  ```bash
+  bayan-board archive --match "<substring>"
+  bayan-board search "<query>" --done
+  ```
 
-- Finished lines: `coordination-done.md` beside it; search with `rg`, never read it whole.
-- A new ask is one short line under `## Open`: `YYYY-MM-DD lawh → to: what — why — blocking|not blocking`.
-- Start of work on an ask to Lawh: move it to Taken with the branch; landed: Done with branch/merge. Only the owner moves other lines.
-- The board is not in git and other sessions edit it: change single lines, never rewrite the file.
+## Rules
+
+- Start of work on an ask to Lawh: move it to `taken` with the branch; landed: `done` with branch/merge. Only the owner moves other lines.
+- The board is not in git and other sessions edit it: always use `bayan-board` for atomic single-line changes.
