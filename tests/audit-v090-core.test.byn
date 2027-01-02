@@ -1,0 +1,298 @@
+// Regression tests of the v0.9.0 audit: CIR-02 and API-02 (a `.replace` start never drops a critical job), CIR-03 (a
+// cut keeps the text the clipboard refused) and CIR-04 (a quit after a close is answered). CIR-01 is in
+// src/kit/io/save.test.byn, LTB-20 in layout-flex.test.byn.
+// Mutations these must fail on: a `critical` check removed from `Task.start`, `Task.take` or `Jobs.begin`;
+// `waitingCritical` not kept in step with `waiting`; the result of `endClipboardText` ignored; `CloseGuard.request`
+// returning on `done` alone.
+import kit.platform
+import kit.ui.edit
+import kit.ui.run
+import kit.ui.view
+
+// ---- CIR-02 ----
+
+/// What `t` gives after `ms` more, joined by `,`.
+string acTake(ref QueryTask t, for i64 ms) uses alloc, suspend {
+    run.advance(ms)
+    let done = t.take()
+    var got = List<string>()
+    for d in done {
+        got.append(d.value ?? "none")
+    }
+    return got.joined(by: ",")
+}
+
+/// Starts `text`, 100 ms of work, as a job of `owner` that is critical or not.
+bool acStart(ref QueryTask t, with string text, at ref TaskScope owner, bool critical) uses alloc, suspend {
+    t.bind(to: ref owner, critical: critical)
+    return t.start(Query { text: text, ms: 100, commits: Arc(Atomic(0)) })
+}
+
+test "CIR-02: a replace start waits for a running critical job, and only the newest waiting one follows" {
+    var p = Platform.fake([])
+    var app = run.TaskScope.make()
+    var t = QueryTask.make(.replace)
+    var got = List<string>()
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        assert acStart(ref t, with: "save", at: ref app, critical: true)
+        run.advance(10)
+        assert acStart(ref t, with: "old", at: ref app, critical: false)
+        assert acStart(ref t, with: "new", at: ref app, critical: false)
+        assert t.generation == 1
+        got.append(acTake(ref t, for: 80))
+        got.append(acTake(ref t, for: 50))
+        got.append(acTake(ref t, for: 150))
+        got.append(acTake(ref t, for: 150))
+        t.stop()
+    }
+    assert got.joined(by: "|") == "|SAVE|NEW|"
+    assert t.generation == 2
+    assert t.dropped == 0
+    assert t.status == .succeeded
+}
+
+test "CIR-02: a waiting critical job is not replaced either" {
+    var p = Platform.fake([])
+    var app = run.TaskScope.make()
+    var t = QueryTask.make(.replace)
+    var got = List<string>()
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        assert acStart(ref t, with: "one", at: ref app, critical: true)
+        assert acStart(ref t, with: "two", at: ref app, critical: true)
+        assert acStart(ref t, with: "three", at: ref app, critical: false)
+        assert acStart(ref t, with: "four", at: ref app, critical: false)
+        for _ in 0..3 {
+            got.append(acTake(ref t, for: 150))
+        }
+        t.stop()
+    }
+    assert got.joined(by: "|") == "ONE|TWO|FOUR"
+    assert t.dropped == 0
+}
+
+test "CIR-02: a critical job that waited outlives its window's close, the ordinary one behind it does not" {
+    var p = Platform.fake([])
+    var app = run.TaskScope.make()
+    var window = app.child()
+    var t = QueryTask.make(.replace)
+    var got = List<string>()
+    var held = false
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        assert acStart(ref t, with: "one", at: ref window, critical: true)
+        assert acStart(ref t, with: "two", at: ref window, critical: true)
+        // The task is bound as ordinary from here on, while "two" waits.
+        assert acStart(ref t, with: "three", at: ref window, critical: false)
+        got.append(acTake(ref t, for: 150))
+        window.close()
+        held = window.holding
+        got.append(acTake(ref t, for: 150))
+        got.append(acTake(ref t, for: 150))
+        t.stop()
+    }
+    assert held
+    assert got.joined(by: "|") == "ONE|TWO|"
+    assert !window.holding
+}
+
+test "CIR-02: a critical start replaces an ordinary job at once" {
+    var p = Platform.fake([])
+    var app = run.TaskScope.make()
+    var t = QueryTask.make(.replace)
+    var got = ""
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        assert acStart(ref t, with: "old", at: ref app, critical: false)
+        run.advance(10)
+        assert acStart(ref t, with: "save", at: ref app, critical: true)
+        assert t.generation == 2
+        got = acTake(ref t, for: 120)
+        t.stop()
+    }
+    assert got == "SAVE"
+    assert t.dropped == 1
+}
+
+test "CIR-02: cancel still ends a critical job and what waits for it, and the next start does not wait" {
+    var p = Platform.fake([])
+    var app = run.TaskScope.make()
+    var t = QueryTask.make(.replace)
+    var got = List<string>()
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        assert acStart(ref t, with: "gone", at: ref app, critical: true)
+        assert acStart(ref t, with: "behind", at: ref app, critical: false)
+        run.advance(10)
+        t.cancel()
+        assert acStart(ref t, with: "one", at: ref app, critical: true)
+        assert t.generation == 2
+        assert acStart(ref t, with: "two", at: ref app, critical: true)
+        assert acStart(ref t, with: "three", at: ref app, critical: false)
+        for _ in 0..3 {
+            got.append(acTake(ref t, for: 150))
+        }
+        t.stop()
+    }
+    assert got.joined(by: "|") == "ONE|TWO|THREE"
+    assert t.dropped == 1
+}
+
+test "CIR-02: a critical result older than the newest job is given when the policy became replace" {
+    var p = Platform.fake([])
+    var app = run.TaskScope.make()
+    var t = QueryTask.make(.concurrent)
+    var got = ""
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        assert acStart(ref t, with: "save", at: ref app, critical: true)
+        run.advance(10)
+        assert acStart(ref t, with: "other", at: ref app, critical: false)
+        t.policy = .replace
+        got = acTake(ref t, for: 200)
+        t.stop()
+    }
+    assert got == "SAVE,OTHER"
+    assert t.dropped == 0
+}
+
+// ---- API-02 ----
+
+/// Starts "a" and "b", then the ordinary "c" and "d", all with one key under `.replace`, beside "x" with its own; what
+/// came after 50, 150, 300 and 450 ms.
+string acJobs(bool first, bool second) uses alloc, console, suspend {
+    var p = Platform.fake([])
+    var v = View<VjAct>.detached()
+    var jobs = VjJobs.make(.replace, at: ref p)
+    var got = List<string>()
+    scope {
+        spawn run.serve(jobs.server(), by: vjUpper, at: p.waker())
+        assert jobs.start(VjWork { text: "x", ms: 20 }, by: t => .loaded(t), key: "x")
+        assert jobs.start(VjWork { text: "a" }, by: t => .saved(t), critical: first)
+        assert jobs.start(VjWork { text: "b" }, by: t => .saved(t), critical: second)
+        assert jobs.start(VjWork { text: "c" }, by: t => .loaded(t))
+        assert jobs.start(VjWork { text: "d" }, by: t => .loaded(t))
+        got.append(vjTake(ref jobs, from: ref v, ms: 50))
+        got.append(vjTake(ref jobs, from: ref v, ms: 100))
+        got.append(vjTake(ref jobs, from: ref v, ms: 150))
+        got.append(vjTake(ref jobs, from: ref v, ms: 150))
+        jobs.stop()
+    }
+    assert jobs.count == 0 && p.working.value.load() == 0
+    assert jobs.lost == 0
+    return got.joined(by: "|")
+}
+
+test "API-02: a replace start waits for critical jobs with its key and replaces only ordinary ones" {
+    assert acJobs(first: false, second: false) == "loaded X|loaded D||"
+    assert acJobs(first: true, second: false) == "loaded X|saved A|loaded D|"
+    assert acJobs(first: false, second: true) == "loaded X|saved B|loaded D|"
+    assert acJobs(first: true, second: true) == "loaded X|saved A|saved B|loaded D"
+}
+
+test "API-02: cancel by key still ends a critical job" {
+    var p = Platform.fake([])
+    var v = View<VjAct>.detached()
+    var jobs = VjJobs.make(.replace, at: ref p)
+    var got = ""
+    scope {
+        spawn run.serve(jobs.server(), by: vjUpper, at: p.waker())
+        assert jobs.start(VjWork { text: "a" }, by: t => .saved(t), critical: true)
+        assert jobs.start(VjWork { text: "b" }, by: t => .loaded(t))
+        jobs.cancel("")
+        assert jobs.count == 0
+        got = vjTake(ref jobs, from: ref v, ms: 300)
+        jobs.stop()
+    }
+    assert got == ""
+    assert p.working.value.load() == 0
+}
+
+// ---- CIR-03 ----
+
+test "CIR-03: a cut keeps the text and the selection when the clipboard refuses it" {
+    var p = Platform.fake([])
+    p.setClipboard("kept", primary: false)
+    var f = TextField.make("Hello world", for: .mac)
+    f.anchor = 6
+    f.caret = 11
+    p.fakeClipboardRefuses = true
+    f.run(EditCommand.cut, to: ref p)
+    assert f.content == "Hello world"
+    assert f.anchor == 6 && f.caret == 11
+    assert p.clipboard(primary: false) == "kept"
+    p.fakeClipboardRefuses = false
+    f.run(EditCommand.cut, to: ref p)
+    assert f.content == "Hello "
+    assert p.clipboard(primary: false) == "world"
+    // The refused cut left no undo step of its own.
+    f.run(EditCommand.undo, to: ref p)
+    assert f.content == "Hello world"
+}
+
+test "CIR-03: a cut with nothing selected leaves the clipboard" {
+    var p = Platform.fake([])
+    p.setClipboard("kept", primary: false)
+    var f = TextField.make("Hello", for: .mac)
+    f.anchor = 2
+    f.caret = 2
+    f.run(EditCommand.cut, to: ref p)
+    assert f.content == "Hello"
+    assert p.clipboard(primary: false) == "kept"
+}
+
+// ---- CIR-04 ----
+
+test "CIR-04: a quit after a close is answered once" {
+    var p = Platform.fake([])
+    var app = run.TaskScope.make()
+    var window = app.child()
+    var g = run.CloseGuard.make(window.share(), as: app.share(), for: "Busy")
+    g.request(ref p, for: .closeRequest)
+    g.request(ref p, for: .closeRequest)
+    assert calls(ref p) == "close-window"
+    assert g.done
+    g.request(ref p, for: .quitRequest)
+    assert calls(ref p) == "close-window | reply-quit yes"
+    assert g.done
+    g.request(ref p, for: .quitRequest)
+    g.request(ref p, for: .closeRequest)
+    g.check(ref p)
+    assert calls(ref p) == "close-window | reply-quit yes"
+}
+
+test "CIR-04: a quit after a close waits for the app's critical job" {
+    var p = Platform.fake([])
+    var app = run.TaskScope.make()
+    var window = app.child()
+    var t = QueryTask.make(.concurrent)
+    var g = run.CloseGuard.make(window.share(), as: app.share(), for: "Busy")
+    var closed = ""
+    var before = ""
+    var waits = false
+    var value = ""
+    scope {
+        spawn run.serve(t.server(), by: slowUpper, at: p.waker())
+        assert acStart(ref t, with: "save", at: ref app, critical: true)
+        run.advance(10)
+        g.request(ref p, for: .closeRequest)
+        closed = calls(ref p)
+        g.request(ref p, for: .quitRequest)
+        g.request(ref p, for: .quitRequest)
+        g.request(ref p, for: .closeRequest)
+        g.check(ref p)
+        before = calls(ref p)
+        waits = !g.done
+        value = acTake(ref t, for: 200)
+        g.check(ref p)
+        g.check(ref p)
+        t.stop()
+    }
+    assert closed == "close-window"
+    assert before == "close-window | busy on Busy"
+    assert waits
+    assert value == "SAVE"
+    assert calls(ref p) == "close-window | busy on Busy | busy off | reply-quit yes"
+    assert g.done
+}

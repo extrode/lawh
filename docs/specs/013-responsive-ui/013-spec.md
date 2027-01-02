@@ -135,7 +135,8 @@ show the result. Each app built on Lawh would discover this on its own, after it
   (a file op rolling back) has to know it was cancelled and report what it did.
   - The work reads its job's cancel as `progress.isCancelled`: one atomic load of the job's `CancelSource`, no
     allocation, the same on a fiber (`serve`) and on the compute pool (`serveCompute`). It is set by `Task.cancel`,
-    a `replace` start and a scope's close (R8); a critical job is never cancelled by a close, so it never sees one.
+    a `replace` start and a scope's close (R8); a critical job is never cancelled by either, so it sees only a
+    `Task.cancel`. A `replace` start that meets a critical job waits for it.
   - Opt-in, per job: `deliverCancelled = true` before `start` (a queued input reads it when `take` launches it).
     Such a job is not cut short: it runs until its work returns (on a fiber its waits are no longer cancel points,
     so it polls the flag). A live one comes back from `take`, `cancelled` false. One that was cancelled, replaced or
