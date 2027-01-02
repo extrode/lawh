@@ -470,3 +470,8 @@ Not doing, with the reason. Kept so the same idea does not get re-raised every q
 - [ ] Audit P2 (Windows parity): `clipboardHasImage`/`pastedImage`/`copyImage`/`wantImageDrops`/`droppedImage`, `blurRect`/`shadeRect`, `drawTurned`, `readDouble`/`writeDouble`, `announcePriority`, `setEdited`.
 - [ ] Audit P2 (Render/Text): stale main-window pixels when lower popover detaches (`render/recorder.byn:336-355,446-462`), synthetic glyph bounds missing tall marks/descenders (`render/recorder.byn:704-716`), shadow removing clip (`render/recorder.byn:598-602`), hyphen side on LTR word in RTL paragraph (`shape/shape.byn:450-453`).
 - [ ] Audit P2 (Tests/Scripts): wall-clock assertions in `tests/platform-ax-rules.test.byn:413-421` and `tests/control-textview-chunks.test.byn:375-391`; `scripts/with-screen.sh` lock races (`:35-40`); automate `check-hang-fail.sh`, `check-unicode-tables.sh`, `check-torture.sh`.
+
+## Nightly fuzz findings, 2027-01-02 (from `--coverage --nightly` baseline on `754091c5`)
+
+- [ ] `control-fuzz` seed 190 (`de-DE`, `tests/control-fuzz.test.byn:415`): `ax-fault X3 4294967296 AXWindow` (spec 023 R32) after 7 shrunk steps `f7,f7,click:id=746f67676c65,f7,tab,f6,f5`.
+- [ ] `view-fuzz` seed 100 (`tests/view-fuzz.test.byn:464`): step 261, `key return: row 0 of 2 opened`.

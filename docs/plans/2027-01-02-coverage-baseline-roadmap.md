@@ -1,6 +1,72 @@
 # Lawh coverage: baseline and roadmap to 100%
 
-Date: 2027-01-02. Static and source inspection only. No `bayan test` or `bayan build` was run, so **this report contains no measured coverage percentage**. Part A comes from reading the Bayan source at tag `v0.5.8`; Part B comes from a text parser over `git ls-files`.
+Date: 2027-01-02. Updated with measured dynamic coverage from `bayan test --coverage --nightly --jobs 4` on post-audit `dev` (`754091c5`, Bayān `v0.5.8` macOS arm64, `safe` mode). Part A comes from reading the Bayān source at tag `v0.5.8`; Part B comes from a text parser over `git ls-files`.
+
+## Dynamic Baseline (2027-01-02, post-audit `dev` `754091c5`)
+
+Command: `BAYAN_CACHE_MAX_MB=8192 BAYAN_CC_TIMEOUT_S=1800 bayan test --coverage --nightly --jobs 4` (duration `16m21s`, test run `249.06s`, `4334 passed`, `8 failed`, `0 pending`, exit `3`).
+
+> **Run notes:** 6 of the 8 failures were 60s timeouts on heavy `@nightly` fuzz cases under coverage instrumentation (`2x control-fuzz`, `4x ui-fuzz`), and 2 were real `@nightly` fuzz findings logged in `work/todo.md` (`control-fuzz` seed 190 `ax-fault X3`; `view-fuzz` seed 100 step 261). Because 6 fuzz cases timed out, some unhit branches in those fuzz targets were reported as `unknown`, making this a conservative baseline.
+
+### Totals
+
+| Scope | Files | Lines | Branches | Error paths |
+|---|---:|---:|---:|---:|
+| **All reported** | 669 | 79,717 / 90,963 (**87.64%**) | 56,622 / 72,850 (**77.72%**) | 204 / 1,047 (**19.48%**) |
+| **Production (`src/kit/` non-test)** | 280 | 63,403 / 73,900 (**85.80%**) | 49,884 / 64,502 (**77.34%**) | 203 / 1,046 (**19.41%**) |
+| **Production hand-written (excl `*-gen.byn`)** | 276 | 54,198 / 64,534 (**83.98%**) | 48,798 / 63,288 (**77.10%**) | 203 / 1,046 (**19.41%**) |
+| **Demos (`src/demos/`)** | 12 | 1,239 / 1,429 (**86.70%**) | 511 / 858 (**59.56%**) | 0 / 0 (n/a) |
+| **Tests (`tests/` + `*.test.byn`)** | 378 | 15,101 / 15,667 (**96.39%**) | 6,259 / 7,528 (**83.14%**) | 1 / 1 (**100.00%**) |
+
+### Production Breakdown by Subsystem (`src/kit/` non-test)
+
+| Subsystem | Files | Lines | Branches | Error paths |
+|---|---:|---:|---:|---:|
+| `src/kit/io` | 3 | 136 / 307 (44.30%) | 94 / 264 (35.61%) | 0 / 0 (n/a) |
+| `src/kit/platform` | 63 | 12,291 / 19,818 (62.02%) | 11,059 / 18,298 (60.44%) | 6 / 12 (50.00%) |
+| `src/kit/driver` | 11 | 1,689 / 2,298 (73.50%) | 1,002 / 1,344 (74.55%) | 88 / 294 (29.93%) |
+| `src/kit/ui/run` | 7 | 408 / 495 (82.42%) | 238 / 254 (93.70%) | 1 / 1 (100.00%) |
+| `src/kit/ui/style` | 9 | 1,378 / 1,617 (85.22%) | 1,282 / 1,688 (75.95%) | 0 / 0 (n/a) |
+| `src/kit/l10n-gen.byn` | 1 | 35 / 39 (89.74%) | 0 / 0 (n/a) | 0 / 0 (n/a) |
+| `src/kit/ui/testkit` | 28 | 3,543 / 3,850 (92.03%) | 2,148 / 2,760 (77.83%) | 49 / 321 (15.26%) |
+| `src/kit/ui/present` | 1 | 245 / 260 (94.23%) | 216 / 268 (80.60%) | 0 / 0 (n/a) |
+| `src/kit/ui/view` | 6 | 585 / 615 (95.12%) | 349 / 430 (81.16%) | 0 / 0 (n/a) |
+| `src/kit/locale` | 16 | 2,486 / 2,608 (95.32%) | 3,221 / 3,650 (88.25%) | 0 / 0 (n/a) |
+| `src/kit/css` | 7 | 2,522 / 2,639 (95.57%) | 2,083 / 2,408 (86.50%) | 0 / 0 (n/a) |
+| `src/kit/ui/control` | 85 | 31,802 / 32,987 (96.41%) | 22,306 / 26,872 (83.01%) | 0 / 0 (n/a) |
+| `src/kit/ui/render` | 6 | 726 / 750 (96.80%) | 766 / 858 (89.28%) | 4 / 68 (5.88%) |
+| `src/kit/ui/raster` | 3 | 485 / 497 (97.59%) | 327 / 358 (91.34%) | 0 / 0 (n/a) |
+| `src/kit/live` | 1 | 352 / 360 (97.78%) | 139 / 148 (93.92%) | 6 / 6 (100.00%) |
+| `src/kit/ui/edit` | 8 | 892 / 903 (98.78%) | 836 / 890 (93.93%) | 0 / 0 (n/a) |
+| `src/kit/ui/text` | 11 | 1,654 / 1,671 (98.98%) | 2,258 / 2,344 (96.33%) | 0 / 0 (n/a) |
+| `src/kit/ui/layout` | 7 | 1,079 / 1,087 (99.26%) | 780 / 828 (94.20%) | 1 / 18 (5.56%) |
+| `src/kit/ui/shape` | 1 | 280 / 282 (99.29%) | 301 / 316 (95.25%) | 0 / 0 (n/a) |
+| `src/kit/ui/node` | 2 | 679 / 681 (99.71%) | 366 / 404 (90.59%) | 48 / 326 (14.72%) |
+| `src/kit/ui/access` | 1 | 31 / 31 (100.00%) | 14 / 14 (100.00%) | 0 / 0 (n/a) |
+| `src/kit/ui/anim` | 1 | 95 / 95 (100.00%) | 77 / 84 (91.67%) | 0 / 0 (n/a) |
+| `src/kit/ui/units` | 1 | 8 / 8 (100.00%) | 18 / 18 (100.00%) | 0 / 0 (n/a) |
+| `src/kit/version` | 1 | 2 / 2 (100.00%) | 4 / 4 (100.00%) | 0 / 0 (n/a) |
+
+### Post-Audit Files (`9edde2c7`, `397069fa`, `0c5c6af6`)
+
+| File | Lines | Branches | Error paths |
+|---|---:|---:|---:|
+| `src/kit/ui/shape/shape.byn` | 280 / 282 (99.29%) | 301 / 316 (95.25%) | 0 / 0 |
+| `src/kit/ui/style/accent.byn` | 119 / 120 (99.17%) | 78 / 80 (97.50%) | 0 / 0 |
+| `src/kit/live/wire.byn` | 352 / 360 (97.78%) | 139 / 148 (93.92%) | 6 / 6 (100%) |
+| `src/kit/ui/control/slider.byn` | 132 / 136 (97.06%) | 162 / 170 (95.29%) | 0 / 0 |
+| `src/kit/ui/control/textview-input.byn` | 222 / 229 (96.94%) | 270 / 304 (88.82%) | 0 / 0 |
+| `src/kit/ui/render/recorder.byn` | 500 / 518 (96.53%) | 527 / 600 (87.83%) | 3 / 66 |
+| `src/kit/ui/control/ui.byn` | 5,951 / 6,209 (95.84%) | 5,535 / 6,638 (83.38%) | 0 / 0 |
+| `src/kit/ui/control/grid.byn` | 855 / 892 (95.85%) | 809 / 1,006 (80.42%) | 0 / 0 |
+| `src/kit/ui/control/grid-select.byn` | 566 / 604 (93.71%) | 666 / 800 (83.25%) | 0 / 0 |
+| `src/kit/css/values.byn` | 722 / 776 (93.04%) | 806 / 944 (85.38%) | 0 / 0 |
+| `src/kit/ui/control/grid-input.byn` | 344 / 370 (92.97%) | 524 / 652 (80.37%) | 0 / 0 |
+| `src/kit/ui/control/grid-header.byn` | 242 / 269 (89.96%) | 197 / 268 (73.51%) | 0 / 0 |
+| `src/kit/ui/control/field.byn` | 234 / 262 (89.31%) | 212 / 302 (70.20%) | 0 / 0 |
+| `tests/audit-api-render-text.test.byn` | 25 / 25 (100.00%) | 8 / 10 (80.00%) | 0 / 0 |
+| `tests/audit-style-controls.test.byn` | 17 / 17 (100.00%) | 2 / 2 (100.00%) | 0 / 0 |
+| `tests/audit-laws-platform.test.byn` | 25 / 25 (100.00%) | 10 / 10 (100.00%) | 0 / 0 |
 
 ## Part A: tooling
 
